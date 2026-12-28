@@ -2755,10 +2755,9 @@ pub fn Codec.compile(c: Codec) -> Compiled {
     Compiled { codec: c.clone(), units, tokens, compact_ladders }
 }
 
-/// Single-buffer encoder helper: writes sign, magnitude, space, and token directly into ONE Bytes allocation.
-priv fn format_quantity_single_buf(n: Notation, df: (BigInt, u64), tok: str) -> str {
+/// Append encoded quantity directly into an existing Bytes buffer (zero heap allocations when reused).
+priv fn format_quantity_into_buf(n: Notation, df: (BigInt, u64), tok: str, mut out: std.bytes.Bytes) {
     let neg = df.0.is_neg()
-    let out = std.bytes.Bytes.new()
     if neg {
         if n.negative == .Parentheses {
             out.push_byte('(')
@@ -2778,7 +2777,28 @@ priv fn format_quantity_single_buf(n: Notation, df: (BigInt, u64), tok: str) -> 
     if neg && n.negative == .Parentheses {
         out.push_byte(')')
     }
+}
+
+/// Single-buffer encoder helper: writes sign, magnitude, space, and token directly into ONE Bytes allocation.
+priv fn format_quantity_single_buf(n: Notation, df: (BigInt, u64), tok: str) -> str {
+    let out = std.bytes.Bytes.new()
+    format_quantity_into_buf(n, df, tok, mut out)
     out.to_str() ?? ""
+}
+
+/// Zero-allocation encode into a caller-reused `Bytes` buffer for `.AsIs` fast path (falls back to `Compiled.encode`).
+pub fn Compiled.encode_into(c: Compiled, x: Quantity, mut out: std.bytes.Bytes) fails { Error } {
+    let n = c.codec.style
+    if n.unit is .AsIs && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
+        if (try c.tokens.get(x.unit)) is .Ok(tok) {
+            if decimal_form(x.amount.val) is .Some(df) {
+                format_quantity_into_buf(n, df, tok, mut out)
+                return
+            }
+        }
+    }
+    let s = c.encode(x)?
+    out.push_str(s)
 }
 
 pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {

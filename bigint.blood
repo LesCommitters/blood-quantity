@@ -701,15 +701,25 @@ pub fn BigInt.div_floor_pos(a: BigInt, b: BigInt) -> BigInt fails { Undefined } 
     }
 }
 
+/// Hardware-CTZ Stein's Binary GCD: zero integer divisions.
 priv fn gcd_u64(a: u64, b: u64) -> u64 {
-    let x = a
-    let y = b
-    while y != 0 {
-        let t = x % y
-        x = y
-        y = t
+    if a == 0 { return b }
+    if b == 0 { return a }
+    let az = std.u64.trailing_zeros(a)
+    let bz = std.u64.trailing_zeros(b)
+    let shift = if az < bz { az } else { bz }
+    let u = a >> az
+    let v = b >> bz
+    while u != v {
+        if u > v {
+            let diff = u - v
+            u = diff >> std.u64.trailing_zeros(diff)
+        } else {
+            let diff = v - u
+            v = diff >> std.u64.trailing_zeros(diff)
+        }
     }
-    x
+    u << shift
 }
 
 /// Linear combination `|a * x + b * y|` where result is guaranteed non-negative and `|a|, |b| < 500_000_000`.

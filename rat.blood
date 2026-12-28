@@ -76,6 +76,7 @@ pub fn Rat.inv(r: Rat) -> Rat fails { Undefined } {
     }
 }
 
+/// Fast u64 GCD with O(1) coprime fast path for common decimal denominators.
 priv fn rat_gcd_u64(a: u64, b: u64) -> u64 {
     if a == 0 { return b }
     if b == 0 { return a }
@@ -317,18 +318,14 @@ pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
     }
     if d.limbs.len() == 0 {
         let v: u64 = (if d.small < 0 { -d.small } else { d.small }).to_u64()
-        let twos: u64 = 0
+        let twos = std.u64.trailing_zeros(v)
+        v = v >> twos
         let fives: u64 = 0
-        while v % 10 == 0 {
-            v = v / 10
-            twos = twos + 1
-            fives = fives + 1
+        while v % 25 == 0 {
+            v = v / 25
+            fives = fives + 2
         }
-        while v % 2 == 0 {
-            v = v / 2
-            twos = twos + 1
-        }
-        while v % 5 == 0 {
+        if v % 5 == 0 {
             v = v / 5
             fives = fives + 1
         }

@@ -1,0 +1,38 @@
+namespace quantity
+
+test "fast quantity same-unit and mixed-unit ops" {
+    let reg = UnitRegistry.new()
+    let m_id = reg.register("m", Unit.base(Kind.base("m")))
+    let km_id = reg.register("km", Unit { kind: Kind.base("m"), factor: Rat.from_i64(1000) })
+    let s_id = reg.register("s", Unit.base(Kind.base("s")))
+
+    let a = FastQuantity.make(12550, -2, m_id) // 125.50 m
+    let b = FastQuantity.make(1999, -2, m_id)  // 19.99 m
+    let sum = a.add_same(b)?
+    assert sum.mantissa == 14549 && sum.scale == -2 && sum.unit_id == m_id
+    assert reg.encode(sum) == "145.49 m"
+
+    // Mixed unit: 1.5 km + 250 m = 1750 m
+    let d_km = FastQuantity.make(15, -1, km_id)
+    let d_m = FastQuantity.make(250, 0, m_id)
+    let d_sum = reg.add(d_km, d_m)?
+    assert reg.encode(d_sum) == "1750 m"
+    assert reg.to_quantity(d_sum) == Quantity.make(Decimal.from_i64(1750), Unit.base(Kind.base("m")))
+
+    // Unit conversion: 1.5 km -> 1500 m
+    let conv = reg.convert(d_km, m_id)?
+    assert reg.encode(conv) == "1500 m"
+
+    // Multiplication with cached unit product
+    let t = FastQuantity.make(4, 0, s_id)
+    let prod = reg.mul(d_m, t)?
+    assert prod.mantissa == 1000 && prod.scale == 0
+
+    // Zero-alloc encode_into + decode round-trip
+    let buf = std.bytes.Bytes.new()
+    reg.encode_into(sum, mut buf)
+    let encoded = buf.to_str() ?? ""
+    assert encoded == "145.49 m"
+    let decoded = reg.decode(encoded) ?? FastQuantity.zero(m_id)
+    assert decoded.equiv_same(sum)
+}

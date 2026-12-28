@@ -30,16 +30,56 @@ pub fn Decimal.make(move m: BigInt, exp: i64) -> Decimal {
     Decimal { val: Rat.from_bigint(move m).mul(Rat.pow10(exp)) }
 }
 
-/// Fast register-only power of 10 for e in 0..=17.
+/// O(1) lookup for 10^e (e in 0..=18).
 priv fn dec_pow10_u64(e: u64) -> u64 {
-    let p: u64 = 1
-    for _ in 0..e {
-        p = p * 10
+    match e {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        3 => 1000,
+        4 => 10000,
+        5 => 100000,
+        6 => 1000000,
+        7 => 10000000,
+        8 => 100000000,
+        9 => 1000000000,
+        10 => 10000000000,
+        11 => 100000000000,
+        12 => 1000000000000,
+        13 => 10000000000000,
+        14 => 100000000000000,
+        15 => 1000000000000000,
+        16 => 10000000000000000,
+        17 => 100000000000000000,
+        _ => 1000000000000000000,
     }
-    p
 }
 
-/// m * 10^exp from i64 (zero-allocation register fast path for |exp| <= 17).
+/// O(1) lookup for 5^e (e in 0..=17).
+priv fn dec_pow5_u64(e: u64) -> u64 {
+    match e {
+        0 => 1,
+        1 => 5,
+        2 => 25,
+        3 => 125,
+        4 => 625,
+        5 => 3125,
+        6 => 15625,
+        7 => 78125,
+        8 => 390625,
+        9 => 1953125,
+        10 => 9765625,
+        11 => 48828125,
+        12 => 244140625,
+        13 => 1220703125,
+        14 => 6103515625,
+        15 => 30517578125,
+        16 => 152587890625,
+        _ => 762939453125,
+    }
+}
+
+/// m * 10^exp from i64 (zero-allocation hardware-CTZ register fast path for |exp| <= 17).
 pub fn Decimal.make_i64(m: i64, exp: i64) -> Decimal {
     if m == 0 {
         return Decimal.zero()
@@ -59,21 +99,22 @@ pub fn Decimal.make_i64(m: i64, exp: i64) -> Decimal {
         let e = (-exp).to_u64()
         let neg = m < 0
         let num: u64 = (if neg { -m } else { m }).to_u64()
-        // Strip common factors of 2 and 5 with 10^e = 2^e * 5^e in pure u64 registers
-        let twos: u64 = e
-        while twos > 0 && (num & 1) == 0 {
-            num = num >> 1
-            twos = twos - 1
-        }
+        // 1-instruction CTZ strip of common factors of 2
+        let tz = std.u64.trailing_zeros(num)
+        let cut2 = if tz < e { tz } else { e }
+        num = num >> cut2
+        let twos = e - cut2
+        // Strip common factors of 5
         let fives: u64 = e
-        while fives > 0 && num % 5 == 0 {
+        while fives >= 2 && num % 25 == 0 {
+            num = num / 25
+            fives = fives - 2
+        }
+        if fives > 0 && num % 5 == 0 {
             num = num / 5
             fives = fives - 1
         }
-        let den: u64 = 1u64 << twos
-        for _ in 0..fives {
-            den = den * 5
-        }
+        let den: u64 = (1u64 << twos) * dec_pow5_u64(fives)
         let snum = if neg { -(num.to_i64()) } else { num.to_i64() }
         return Decimal { val: Rat { num: BigInt.from_i64(snum), den: BigInt.from_i64(den.to_i64()) } }
     }
