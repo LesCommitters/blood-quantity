@@ -2766,6 +2766,8 @@ pub struct Compiled {
     priv base_kind_toks: Vec<str>,
     priv base_kind_tails: Vec<str>,
     priv plain_asis: bool,
+    priv max_len: u64,
+    priv dec_byte: u8,
 }
 
 pub fn Codec.compile(c: Codec) -> Compiled {
@@ -2860,7 +2862,9 @@ pub fn Codec.compile(c: Codec) -> Compiled {
     let st = c.style
     let plain_asis = (st.unit is .AsIs) && st.precision.is_none() && st.precision_by.len() == 0
         && !st.fractions && st.group.is_none() && st.position != .Before && st.negative != .Parentheses && st.decimal == '.'
-    Compiled { codec: c.clone(), units, tokens, compact_ladders, short_keys, short_units, fast_decode_ok: fast_ok, base_kind_keys, base_kind_toks, base_kind_tails, plain_asis }
+    let max_len = st.read.maximum_length
+    let dec_byte: u8 = if st.decimal < 128 { st.decimal.to_u8() } else { '.' }
+    Compiled { codec: c.clone(), units, tokens, compact_ladders, short_keys, short_units, fast_decode_ok: fast_ok, base_kind_keys, base_kind_toks, base_kind_tails, plain_asis, max_len, dec_byte }
 }
 
 /// Append encoded quantity directly into an existing Bytes buffer (zero heap allocations when reused).
@@ -3251,7 +3255,7 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
 /// 64-slot packed-`u64` direct-mapped cache; falls back to full `decode_in` on any other form.
 priv fn compiled_decode_fast(c: Compiled, text: str) -> Option<Quantity> {
     let len = text.len()
-    if len == 0 || len > c.codec.style.read.maximum_length {
+    if len == 0 || len > c.max_len {
         return .None
     }
     let pos: u64 = 0
@@ -3271,7 +3275,7 @@ priv fn compiled_decode_fast(c: Compiled, text: str) -> Option<Quantity> {
         return .None
     }
     let zero_u8: u8 = '0'
-    let dec_b = c.codec.style.decimal
+    let dec_b = c.dec_byte
     let int_start = pos
     let mant: i64 = (fch - zero_u8).to_i64()
     pos = pos + 1
@@ -3307,8 +3311,9 @@ priv fn compiled_decode_fast(c: Compiled, text: str) -> Option<Quantity> {
         return .None
     }
     let signed_m = if neg { -mant } else { mant }
+    let amt = Decimal.Small { m: signed_m, exp: if signed_m == 0 { 0 } else { -frac } }
     if pos == len {
-        return .Some(Quantity { unit: Unit.one(), amount: Decimal.make_i64(signed_m, -frac) })
+        return .Some(Quantity { unit: Unit.one(), amount: amt })
     }
     if text.byte(pos) != ' ' {
         return .None
@@ -3316,10 +3321,14 @@ priv fn compiled_decode_fast(c: Compiled, text: str) -> Option<Quantity> {
     let sym_start = pos + 1
     let sym_len = len - sym_start
     if sym_len >= 1 && sym_len <= 8 {
-        let pk = compiled_pack_sym(text, sym_start, len)
+        let pk: u64 = if sym_len == 1 {
+            text.byte(sym_start).to_u64()
+        } else {
+            compiled_pack_sym(text, sym_start, len)
+        }
         let slot = compiled_sym_slot(pk)
         if c.short_keys[slot] == pk {
-            return .Some(Quantity { unit: c.short_units[slot].fast_clone(), amount: Decimal.make_i64(signed_m, -frac) })
+            return .Some(Quantity { unit: c.short_units[slot].fast_clone(), amount: amt })
         }
     }
     .None
