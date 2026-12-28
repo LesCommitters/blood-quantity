@@ -1,33 +1,62 @@
 namespace quantity
 
-/// An exact decimal amount: a rational with a finite decimal form (m / 10^n).
+/// An exact decimal amount: value = mantissa * 10^exp with arbitrary precision.
+/// Invariant: if mantissa.is_zero(), then exp == 0.
 /// Equal amounts are equal values (1.50 == 1.5).
 pub struct Decimal {
-    pub val: Rat,
+    pub mantissa: BigInt,
+    pub exp: i64,
+}
+
+priv fn Decimal.from_parts(move mantissa: BigInt, exp: i64) -> Decimal {
+    if mantissa.is_zero() {
+        Decimal { mantissa: BigInt.zero(), exp: 0 }
+    } else {
+        Decimal { mantissa, exp }
+    }
 }
 
 pub fn Decimal.zero() -> Decimal {
-    Decimal { val: Rat.zero() }
+    Decimal { mantissa: BigInt.zero(), exp: 0 }
 }
 
 pub fn Decimal.one() -> Decimal {
-    Decimal { val: Rat.one() }
+    Decimal { mantissa: BigInt.one(), exp: 0 }
 }
 
 pub fn Decimal.from_i64(n: i64) -> Decimal {
-    Decimal { val: Rat.from_i64(n) }
+    Decimal { mantissa: BigInt.from_i64(n), exp: 0 }
 }
 
 pub fn Decimal.from_bigint(move n: BigInt) -> Decimal {
-    Decimal { val: Rat.from_bigint(move n) }
+    Decimal.from_parts(move n, 0)
+}
+
+/// Zero-allocation fast clone when mantissa is in inline i64 mode.
+pub fn Decimal.fast_clone(d: Decimal) -> Decimal {
+    Decimal { mantissa: d.mantissa.fast_clone(), exp: d.exp }
+}
+
+/// Multiply by 10^shift in O(1) without arithmetic.
+pub fn Decimal.scale_pow10(d: Decimal, shift: i64) -> Decimal {
+    if d.mantissa.is_zero() {
+        Decimal.zero()
+    } else {
+        Decimal { mantissa: d.mantissa.fast_clone(), exp: d.exp + shift }
+    }
 }
 
 /// m * 10^exp
 pub fn Decimal.make(move m: BigInt, exp: i64) -> Decimal {
-    if m.is_zero() {
+    Decimal.from_parts(move m, exp)
+}
+
+/// m * 10^exp from i64 (O(1), zero-allocation, zero-GCD).
+pub fn Decimal.make_i64(m: i64, exp: i64) -> Decimal {
+    if m == 0 {
         return Decimal.zero()
     }
-    Decimal { val: Rat.from_bigint(move m).mul(Rat.pow10(exp)) }
+    Decimal { mantissa: BigInt.from_i64(m), exp }
 }
 
 /// O(1) lookup for 10^e (e in 0..=18).
@@ -79,121 +108,325 @@ priv fn dec_pow5_u64(e: u64) -> u64 {
     }
 }
 
-/// m * 10^exp from i64 (zero-allocation hardware-CTZ register fast path for |exp| <= 17).
-pub fn Decimal.make_i64(m: i64, exp: i64) -> Decimal {
-    if m == 0 {
+/// Count decimal digits of a positive u64.
+priv fn dec_digits_u64(v: u64) -> u64 {
+    let n: u64 = 1
+    let x = v
+    while x >= 10000 {
+        x = x / 10000
+        n = n + 4
+    }
+    if x >= 100 {
+        x = x / 100
+        n = n + 2
+    }
+    if x >= 10 {
+        n = n + 1
+    }
+    n
+}
+
+/// O(1) decimal digit count of |x| for non-zero BigInt (limbs are base 10^9).
+priv fn dec_bigint_digits(x: BigInt) -> u64 {
+    if x.limbs.len() == 0 {
+        let mag: u64 = (if x.small < 0 { -x.small } else { x.small }).to_u64()
+        return dec_digits_u64(mag)
+    }
+    let top = x.limbs[x.limbs.len() - 1].to_u64()
+    (x.limbs.len() - 1) * 9 + dec_digits_u64(top)
+}
+
+/// Canonical form: unique (mantissa, exp) where zero is (0, 0) and non-zero has mantissa % 10 != 0.
+pub fn Decimal.canonical(d: Decimal) -> Decimal {
+    if d.mantissa.is_zero() {
         return Decimal.zero()
     }
-    if exp == 0 {
-        return Decimal { val: Rat.from_i64(m) }
+    if d.mantissa.limbs.len() == 0 {
+        let m = d.mantissa.small
+        let e = d.exp
+        while m % 100 == 0 {
+            m = m / 100
+            e = e + 2
+        }
+        if m % 10 == 0 {
+            m = m / 10
+            e = e + 1
+        }
+        return Decimal { mantissa: BigInt { small: m, limbs: [] }, exp: e }
     }
-    if exp > 0 && exp <= 17 && m > -1000000000000000000 && m < 1000000000000000000 {
-        let p = dec_pow10_u64(exp.to_u64())
-        let mag: u64 = (if m < 0 { -m } else { m }).to_u64()
-        if mag < 1000000000000000000u64 / p {
-            let prod = (mag * p).to_i64()
-            return Decimal { val: Rat.from_i64(if m < 0 { -prod } else { prod }) }
+    let m = d.mantissa.clone()
+    let e = d.exp
+    while m.abs_rem_u64(10) == 0 {
+        m = m.div_u64(10)
+        e = e + 1
+    }
+    Decimal { mantissa: m, exp: e }
+}
+
+/// Convert to an exact reduced rational (lazy; zero-GCD fast path for |exp| <= 17).
+pub fn Decimal.to_rat(d: Decimal) -> Rat {
+    if d.mantissa.is_zero() {
+        return Rat.zero()
+    }
+    if d.exp == 0 {
+        return Rat.from_bigint(d.mantissa.fast_clone())
+    }
+    if d.mantissa.limbs.len() == 0 {
+        let m = d.mantissa.small
+        if d.exp > 0 && d.exp <= 17 {
+            let p = dec_pow10_u64(d.exp.to_u64())
+            let mag: u64 = (if m < 0 { -m } else { m }).to_u64()
+            if mag < 1000000000000000000u64 / p {
+                let prod = (mag * p).to_i64()
+                return Rat.from_i64(if m < 0 { -prod } else { prod })
+            }
+        }
+        if d.exp < 0 && d.exp >= -17 {
+            let e = (-d.exp).to_u64()
+            let neg = m < 0
+            let num: u64 = (if neg { -m } else { m }).to_u64()
+            let tz = std.u64.trailing_zeros(num)
+            let cut2 = if tz < e { tz } else { e }
+            num = num >> cut2
+            let twos = e - cut2
+            let fives: u64 = e
+            while fives >= 2 && num % 25 == 0 {
+                num = num / 25
+                fives = fives - 2
+            }
+            if fives > 0 && num % 5 == 0 {
+                num = num / 5
+                fives = fives - 1
+            }
+            let den: u64 = (1u64 << twos) * dec_pow5_u64(fives)
+            let snum = if neg { -(num.to_i64()) } else { num.to_i64() }
+            return Rat { num: BigInt.from_i64(snum), den: BigInt.from_i64(den.to_i64()) }
         }
     }
-    if exp < 0 && exp >= -17 && m > -1000000000000000000 && m < 1000000000000000000 {
-        let e = (-exp).to_u64()
-        let neg = m < 0
-        let num: u64 = (if neg { -m } else { m }).to_u64()
-        // 1-instruction CTZ strip of common factors of 2
-        let tz = std.u64.trailing_zeros(num)
-        let cut2 = if tz < e { tz } else { e }
-        num = num >> cut2
-        let twos = e - cut2
-        // Strip common factors of 5
-        let fives: u64 = e
-        while fives >= 2 && num % 25 == 0 {
-            num = num / 25
-            fives = fives - 2
-        }
-        if fives > 0 && num % 5 == 0 {
-            num = num / 5
-            fives = fives - 1
-        }
-        let den: u64 = (1u64 << twos) * dec_pow5_u64(fives)
-        let snum = if neg { -(num.to_i64()) } else { num.to_i64() }
-        return Decimal { val: Rat { num: BigInt.from_i64(snum), den: BigInt.from_i64(den.to_i64()) } }
-    }
-    Decimal.make(BigInt.from_i64(m), exp)
+    Rat.from_bigint(d.mantissa.fast_clone()).mul(Rat.pow10(d.exp))
 }
 
 /// A rational as a decimal: fails with NonTerminating when it has no finite decimal form.
 pub fn Decimal.from_rat(move r: Rat) -> Decimal fails { Undefined } {
-    if is_decimal(r) {
-        Decimal { val: r }
-    } else {
-        fail .NonTerminating
+    if r.num.is_zero() {
+        return Decimal.zero()
+    }
+    if r.den.is_one() {
+        return Decimal { mantissa: r.num, exp: 0 }
+    }
+    match decimal_form(r) {
+        .Some(pair) => Decimal.from_parts(pair.0, -(pair.1.to_i64())),
+        .None => fail .NonTerminating,
     }
 }
 
-/// Internal constructor when the caller already knows `r` is a decimal.
-priv fn Decimal.from_rat_unchecked(move r: Rat) -> Decimal {
-    Decimal { val: r }
-}
-
 pub fn Decimal.is_zero(d: Decimal) -> bool {
-    d.val.is_zero()
+    d.mantissa.is_zero()
 }
 
 pub fn Decimal.is_pos(d: Decimal) -> bool {
-    d.val.is_pos()
+    d.mantissa.is_pos()
 }
 
 pub fn Decimal.is_neg(d: Decimal) -> bool {
-    d.val.is_neg()
+    d.mantissa.is_neg()
 }
 
 pub fn Decimal.neg(d: Decimal) -> Decimal {
-    Decimal { val: d.val.neg() }
+    if d.mantissa.is_zero() {
+        return Decimal.zero()
+    }
+    Decimal { mantissa: d.mantissa.neg(), exp: d.exp }
 }
 
 pub fn Decimal.abs(d: Decimal) -> Decimal {
-    Decimal { val: d.val.abs() }
+    if d.mantissa.is_neg() {
+        Decimal { mantissa: d.mantissa.neg(), exp: d.exp }
+    } else {
+        d.fast_clone()
+    }
 }
 
+/// Exact decimal addition (zero-GCD, single-instruction i64 fast path when exponents match).
 pub fn Decimal.add(a: Decimal, b: Decimal) -> Decimal {
-    Decimal { val: a.val.add(b.val) }
+    if a.exp == b.exp {
+        if a.mantissa.limbs.len() == 0 && b.mantissa.limbs.len() == 0 {
+            let s = a.mantissa.small + b.mantissa.small
+            if s == 0 {
+                return Decimal.zero()
+            }
+            if s > -1000000000000000000 && s < 1000000000000000000 {
+                return Decimal { mantissa: BigInt { small: s, limbs: [] }, exp: a.exp }
+            }
+        }
+        return Decimal.from_parts(a.mantissa.add(b.mantissa), a.exp)
+    }
+    if a.mantissa.is_zero() {
+        return b.fast_clone()
+    }
+    if b.mantissa.is_zero() {
+        return a.fast_clone()
+    }
+    if a.exp > b.exp {
+        let diff = (a.exp - b.exp).to_u64()
+        if diff <= 17 && a.mantissa.limbs.len() == 0 && b.mantissa.limbs.len() == 0 {
+            let p = dec_pow10_u64(diff)
+            let am = a.mantissa.small
+            let amag: u64 = (if am < 0 { -am } else { am }).to_u64()
+            if amag < 1000000000000000000u64 / p {
+                let scaled = (amag * p).to_i64()
+                let sa = if am < 0 { -scaled } else { scaled }
+                let s = sa + b.mantissa.small
+                if s == 0 {
+                    return Decimal.zero()
+                }
+                if s > -1000000000000000000 && s < 1000000000000000000 {
+                    return Decimal { mantissa: BigInt { small: s, limbs: [] }, exp: b.exp }
+                }
+            }
+        }
+        return Decimal.from_parts(a.mantissa.mul(BigInt.pow10(diff)).add(b.mantissa), b.exp)
+    }
+    let diff = (b.exp - a.exp).to_u64()
+    if diff <= 17 && a.mantissa.limbs.len() == 0 && b.mantissa.limbs.len() == 0 {
+        let p = dec_pow10_u64(diff)
+        let bm = b.mantissa.small
+        let bmag: u64 = (if bm < 0 { -bm } else { bm }).to_u64()
+        if bmag < 1000000000000000000u64 / p {
+            let scaled = (bmag * p).to_i64()
+            let sb = if bm < 0 { -scaled } else { scaled }
+            let s = a.mantissa.small + sb
+            if s == 0 {
+                return Decimal.zero()
+            }
+            if s > -1000000000000000000 && s < 1000000000000000000 {
+                return Decimal { mantissa: BigInt { small: s, limbs: [] }, exp: a.exp }
+            }
+        }
+    }
+    Decimal.from_parts(a.mantissa.add(b.mantissa.mul(BigInt.pow10(diff))), a.exp)
 }
 
+/// Exact decimal subtraction (zero-GCD, single-instruction i64 fast path when exponents match).
 pub fn Decimal.sub(a: Decimal, b: Decimal) -> Decimal {
-    Decimal { val: a.val.sub(b.val) }
+    if a.exp == b.exp {
+        if a.mantissa.limbs.len() == 0 && b.mantissa.limbs.len() == 0 {
+            let s = a.mantissa.small - b.mantissa.small
+            if s == 0 {
+                return Decimal.zero()
+            }
+            if s > -1000000000000000000 && s < 1000000000000000000 {
+                return Decimal { mantissa: BigInt { small: s, limbs: [] }, exp: a.exp }
+            }
+        }
+        return Decimal.from_parts(a.mantissa.sub(b.mantissa), a.exp)
+    }
+    if b.mantissa.is_zero() {
+        return a.fast_clone()
+    }
+    if a.mantissa.is_zero() {
+        return b.neg()
+    }
+    a.add(b.neg())
 }
 
+/// Exact decimal multiplication (zero-GCD, register fast path when both mantissas fit in i64).
 pub fn Decimal.mul(a: Decimal, b: Decimal) -> Decimal {
-    Decimal { val: a.val.mul(b.val) }
+    if a.mantissa.is_zero() || b.mantissa.is_zero() {
+        return Decimal.zero()
+    }
+    if a.mantissa.limbs.len() == 0 && b.mantissa.limbs.len() == 0 {
+        let am = a.mantissa.small
+        let bm = b.mantissa.small
+        if am > -3000000000 && am < 3000000000 && bm > -3000000000 && bm < 3000000000 {
+            let prod = am * bm
+            if prod > -1000000000000000000 && prod < 1000000000000000000 {
+                return Decimal { mantissa: BigInt { small: prod, limbs: [] }, exp: a.exp + b.exp }
+            }
+        }
+    }
+    Decimal.from_parts(a.mantissa.mul(b.mantissa), a.exp + b.exp)
+}
+
+/// Exact scaling by an i64 integer (zero-GCD, register fast path).
+pub fn Decimal.mul_i64(d: Decimal, n: i64) -> Decimal {
+    if n == 0 || d.mantissa.is_zero() {
+        return Decimal.zero()
+    }
+    if n == 1 {
+        return d.fast_clone()
+    }
+    if d.mantissa.limbs.len() == 0 {
+        let dm = d.mantissa.small
+        if dm > -3000000000 && dm < 3000000000 && n > -3000000000 && n < 3000000000 {
+            let prod = dm * n
+            if prod > -1000000000000000000 && prod < 1000000000000000000 {
+                return Decimal { mantissa: BigInt { small: prod, limbs: [] }, exp: d.exp }
+            }
+        }
+    }
+    Decimal.from_parts(d.mantissa.mul(BigInt.from_i64(n)), d.exp)
 }
 
 pub fn Decimal.npow(d: Decimal, n: u64) -> Decimal {
-    Decimal { val: d.val.pow(n.to_i64()) ?? Rat.one() }
+    if n == 0 {
+        return Decimal.one()
+    }
+    if d.mantissa.is_zero() {
+        return Decimal.zero()
+    }
+    Decimal.from_parts(d.mantissa.pow(n), d.exp * n.to_i64())
 }
 
 /// Exact quotient: DivisionByZero for a zero divisor, NonTerminating when no finite decimal exists.
 pub fn Decimal.div(a: Decimal, b: Decimal) -> Decimal fails { Undefined } {
-    if b.val.is_zero() {
+    if b.mantissa.is_zero() {
         fail .DivisionByZero
     }
-    let q = a.val.div(b.val)?
+    let q = a.to_rat().div(b.to_rat())?
     Decimal.from_rat(move q)?
 }
 
 /// Digits and number of decimals (without trailing zeros unless integer, in which case scale = 0).
 pub fn Decimal.form(d: Decimal) -> (BigInt, u64) {
-    match decimal_form(d.val) {
-        .Some(pair) => {
-            let m = pair.0
-            let n = pair.1
-            while n > 0 && m.abs_rem_u64(10) == 0 {
-                m = m.div_u64(10)
-                n = n - 1
-            }
-            (m, n)
-        },
-        .None => (BigInt.zero(), 0),
+    if d.mantissa.is_zero() {
+        return (BigInt.zero(), 0)
     }
+    if d.exp == 0 {
+        return (d.mantissa.fast_clone(), 0)
+    }
+    if d.exp > 0 {
+        let e = d.exp.to_u64()
+        if d.mantissa.limbs.len() == 0 && e <= 17 {
+            let p = dec_pow10_u64(e)
+            let m = d.mantissa.small
+            let mag: u64 = (if m < 0 { -m } else { m }).to_u64()
+            if mag < 1000000000000000000u64 / p {
+                let prod = (mag * p).to_i64()
+                return (BigInt { small: if m < 0 { -prod } else { prod }, limbs: [] }, 0)
+            }
+        }
+        return (d.mantissa.mul(BigInt.pow10(e)), 0)
+    }
+    let n = (-d.exp).to_u64()
+    if d.mantissa.limbs.len() == 0 {
+        let m = d.mantissa.small
+        while n >= 2 && m % 100 == 0 {
+            m = m / 100
+            n = n - 2
+        }
+        if n > 0 && m % 10 == 0 {
+            m = m / 10
+            n = n - 1
+        }
+        return (BigInt { small: m, limbs: [] }, n)
+    }
+    let m = d.mantissa.clone()
+    while n > 0 && m.abs_rem_u64(10) == 0 {
+        m = m.div_u64(10)
+        n = n - 1
+    }
+    (m, n)
 }
 
 /// Decimal text: "-12.5", "0.05", "3".
@@ -320,7 +553,7 @@ pub fn decimal_of_f64(f: f64) -> Decimal fails { Undefined } {
         if Decimal.parse(mant_str) is .Some(mant) {
             if BigInt.parse(exp_clean) is .Some(eb) {
                 if eb.to_i64() is .Some(ei) {
-                    return Decimal { val: mant.val.mul(Rat.pow10(ei)) }
+                    return mant.scale_pow10(ei)
                 }
             }
         }
@@ -330,13 +563,77 @@ pub fn decimal_of_f64(f: f64) -> Decimal fails { Undefined } {
 
 impl std.Eq for Decimal {
     pub fn eq(a: Decimal, b: Decimal) -> bool {
-        a.val == b.val
+        if a.exp == b.exp {
+            return a.mantissa == b.mantissa
+        }
+        if a.mantissa.is_zero() || b.mantissa.is_zero() {
+            return a.mantissa.is_zero() && b.mantissa.is_zero()
+        }
+        if a.mantissa.is_neg() != b.mantissa.is_neg() {
+            return false
+        }
+        let ca = a.canonical()
+        let cb = b.canonical()
+        ca.exp == cb.exp && ca.mantissa == cb.mantissa
     }
 }
 
 impl std.Ord for Decimal {
     pub fn cmp(a: Decimal, b: Decimal) -> Ordering {
-        a.val.cmp(b.val)
+        if a.exp == b.exp {
+            return a.mantissa.cmp(b.mantissa)
+        }
+        let az = a.mantissa.is_zero()
+        let bz = b.mantissa.is_zero()
+        if az {
+            return if bz { .Equal } else if b.mantissa.is_pos() { .Less } else { .Greater }
+        }
+        if bz {
+            return if a.mantissa.is_pos() { .Greater } else { .Less }
+        }
+        let aneg = a.mantissa.is_neg()
+        let bneg = b.mantissa.is_neg()
+        if aneg != bneg {
+            return if aneg { .Less } else { .Greater }
+        }
+        // Same sign, both non-zero: compare order of magnitude first (O(1), avoids huge pow10)
+        let ord_a = dec_bigint_digits(a.mantissa).to_i64() + a.exp
+        let ord_b = dec_bigint_digits(b.mantissa).to_i64() + b.exp
+        if ord_a != ord_b {
+            let mag_cmp = if ord_a < ord_b { Ordering.Less } else { Ordering.Greater }
+            return if aneg {
+                if mag_cmp == .Less { .Greater } else { .Less }
+            } else {
+                mag_cmp
+            }
+        }
+        // Same order of magnitude: |a.exp - b.exp| is bounded by digit count
+        if a.exp > b.exp {
+            let diff = (a.exp - b.exp).to_u64()
+            if diff <= 17 && a.mantissa.limbs.len() == 0 && b.mantissa.limbs.len() == 0 {
+                let p = dec_pow10_u64(diff)
+                let am = a.mantissa.small
+                let amag: u64 = (if am < 0 { -am } else { am }).to_u64()
+                if amag < 1000000000000000000u64 / p {
+                    let scaled = (amag * p).to_i64()
+                    let sa = if am < 0 { -scaled } else { scaled }
+                    return if sa < b.mantissa.small { .Less } else if sa > b.mantissa.small { .Greater } else { .Equal }
+                }
+            }
+            return a.mantissa.mul(BigInt.pow10(diff)).cmp(b.mantissa)
+        }
+        let diff = (b.exp - a.exp).to_u64()
+        if diff <= 17 && a.mantissa.limbs.len() == 0 && b.mantissa.limbs.len() == 0 {
+            let p = dec_pow10_u64(diff)
+            let bm = b.mantissa.small
+            let bmag: u64 = (if bm < 0 { -bm } else { bm }).to_u64()
+            if bmag < 1000000000000000000u64 / p {
+                let scaled = (bmag * p).to_i64()
+                let sb = if bm < 0 { -scaled } else { scaled }
+                return if a.mantissa.small < sb { .Less } else if a.mantissa.small > sb { .Greater } else { .Equal }
+            }
+        }
+        a.mantissa.cmp(b.mantissa.mul(BigInt.pow10(diff)))
     }
     pub fn unordered(v: Decimal) -> bool {
         let _ = v
@@ -346,7 +643,8 @@ impl std.Ord for Decimal {
 
 impl std.Hash for Decimal {
     pub fn hash(d: Decimal) -> u64 {
-        d.val.hash()
+        let c = d.canonical()
+        std.hash.wymix(c.mantissa.hash(), c.exp.hash())
     }
 }
 

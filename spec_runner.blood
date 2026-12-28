@@ -118,7 +118,7 @@ priv fn parse_sci_decimal(s: str) -> Option<quantity.Decimal> {
     if ei > 100000 || ei < -100000 {
         return .None
     }
-    .Some(quantity.Decimal { val: mant.val.mul(quantity.Rat.pow10(ei)) })
+    .Some(mant.scale_pow10(ei))
 }
 
 priv fn scale_of_str(s: str) -> Option<quantity.Scale> {
@@ -154,7 +154,7 @@ priv fn parse_spec_arg_str(v: quantity.Vocabulary, s: str) -> Result<SpecArg, st
     // Check logarithmic levels (dBm, dBW, dBV) and gains (dB, B)
     if unit_s == "dBm" || unit_s == "dBW" || unit_s == "dBV" {
         let r = match parse_sci_decimal(amt_s) {
-            .Some(d) => d.val,
+            .Some(d) => d.to_rat(),
             .None => match parse_rat_str(amt_s) {
                 .Some(rv) => rv,
                 .None => return .Err("malformed"),
@@ -164,7 +164,7 @@ priv fn parse_spec_arg_str(v: quantity.Vocabulary, s: str) -> Result<SpecArg, st
     }
     if unit_s == "dB" || unit_s == "B" || unit_s == "Np" {
         let r = match parse_sci_decimal(amt_s) {
-            .Some(d) => d.val,
+            .Some(d) => d.to_rat(),
             .None => match parse_rat_str(amt_s) {
                 .Some(rv) => rv,
                 .None => return .Err("malformed"),
@@ -197,8 +197,8 @@ priv fn parse_spec_arg_str(v: quantity.Vocabulary, s: str) -> Result<SpecArg, st
         return .Ok(.Qty(quantity.Quantity.make(move dec, move u)))
     }
     if parse_rat_str(amt_s) is .Some(r) {
-        if quantity.is_decimal(r) {
-            return .Ok(.Qty(quantity.Quantity.make(quantity.Decimal { val: r }, move u)))
+        if (try quantity.Decimal.from_rat(r.clone())) is .Ok(d) {
+            return .Ok(.Qty(quantity.Quantity.make(move d, move u)))
         }
         return .Ok(.Qty(quantity.Quantity.normal_of(u.kind, r.mul(u.factor))))
     }
@@ -617,13 +617,13 @@ priv fn format_with_write_policy(
         return .Reason("refused")
     }
     let ratio = q.value().div(target_u.factor) ?? quantity.Rat.zero()
-    let num_str = if quantity.is_decimal(ratio) {
-        let d = quantity.Decimal { val: ratio }
-        d.to_str()
-    } else if policy == "fractions" {
-        ratio.show_str()
-    } else {
-        return .Reason("non-terminating")
+    let num_str = match try quantity.Decimal.from_rat(ratio.clone()) {
+        .Ok(d) => d.to_str(),
+        .Err(_) => if policy == "fractions" {
+            ratio.show_str()
+        } else {
+            return .Reason("non-terminating")
+        },
     }
     if target_str.len() == 0 || target_str == "1" {
         .TextVal(num_str)
@@ -1064,10 +1064,11 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                     .None
                 }
                 if scale_opt is .Some(ls) {
-                    if !quantity.is_decimal(val) {
-                        return .Reason("non-terminating")
+                    let dec_val = match try quantity.Decimal.from_rat(val.clone()) {
+                        .Ok(d) => d,
+                        .Err(_) => return .Reason("non-terminating"),
                     }
-                    let q = match try ls.to_quantity(.Finite(quantity.Decimal { val: val.clone() })) {
+                    let q = match try ls.to_quantity(.Finite(move dec_val)) {
                         .Ok(x) => x,
                         .Err(u) => return .Reason(reason_of_undefined(u)),
                     }
@@ -1194,7 +1195,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                     .Ok(d) => d,
                     .Err(u) => return .Reason(reason_of_undefined(u)),
                 }
-                let scaled = dec.val.mul(quantity.Rat.pow10(scale.to_i64()))
+                let scaled = dec.to_rat().mul(quantity.Rat.pow10(scale.to_i64()))
                 let rounded = quantity.round_rat(scaled, mode)
                 let out_r = quantity.Rat.new(move rounded, quantity.BigInt.pow10(scale)) ?? quantity.Rat.zero()
                 return .LevelVal { level: out_r, unit: us.clone() }
@@ -1962,7 +1963,10 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             "essentially" => .Essentially,
             _ => return .Reason("malformed"),
         }
-        let rate = quantity.Decimal { val: args[2].value() }
+        let rate = match try quantity.Decimal.from_rat(args[2].value()) {
+            .Ok(d) => d,
+            .Err(_) => return .Reason("non-terminating"),
+        }
         return match try args[0].equals_within_relative_with(args[1], rate, rel) {
             .Ok(b) => .BoolVal(b),
             .Err(u) => .Reason(reason_of_undefined(u)),
@@ -1997,11 +2001,9 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
         }
         if args.len() != 1 { return .Reason("malformed") }
         let val = args[0].value()
-        let num_str = if quantity.is_decimal(val) {
-            let d = quantity.Decimal { val: val.clone() }
-            d.to_str()
-        } else {
-            val.show_str()
+        let num_str = match try quantity.Decimal.from_rat(val.clone()) {
+            .Ok(d) => d.to_str(),
+            .Err(_) => val.show_str(),
         }
         if args[0].unit.kind.is_one() {
             return .TextVal(num_str)
@@ -2120,11 +2122,9 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 }
                 let diff_val = p.absolute().value().sub(target_sc.origin.value())
                 let amt_r = diff_val.div(target_sc.unit.factor) ?? quantity.Rat.zero()
-                let num_str = if quantity.is_decimal(amt_r) {
-                    let d = quantity.Decimal { val: amt_r }
-                    d.to_str()
-                } else {
-                    amt_r.show_str()
+                let num_str = match try quantity.Decimal.from_rat(amt_r.clone()) {
+                    .Ok(d) => d.to_str(),
+                    .Err(_) => amt_r.show_str(),
                 }
                 .TextVal("${num_str} ${target_sc.symbol}")
             },
@@ -2208,10 +2208,10 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                         }
                         let diff_val = p.absolute().value().sub(target_sc.origin.value())
                         let amt_r = diff_val.div(target_sc.unit.factor) ?? quantity.Rat.zero()
-                        if !quantity.is_decimal(amt_r) {
-                            return .Reason("non-terminating")
+                        let d = match try quantity.Decimal.from_rat(amt_r) {
+                            .Ok(dv) => dv,
+                            .Err(_) => return .Reason("non-terminating"),
                         }
-                        let d = quantity.Decimal { val: amt_r }
                         out.push("${d.to_str()} ${target_sc.symbol}")
                     },
                     .Qty(q) => {

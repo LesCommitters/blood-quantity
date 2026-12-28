@@ -12,7 +12,7 @@ pub fn Factor.value(f: Factor) -> Option<Rat> {
         .Ten(e) => .Some(Rat.pow10(e)),
         .Times(d) => {
             if Decimal.parse(d) is .Some(dec) {
-                return if dec.val.is_pos() { .Some(dec.val) } else { .None }
+                return if dec.is_pos() { .Some(dec.to_rat()) } else { .None }
             }
             // Also support exact positive rational strings like "1/3" or "5/9"
             let parts = d.split("/")

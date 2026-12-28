@@ -265,7 +265,7 @@ pub fn Quantity.prorate(x: Quantity, part: Decimal, whole: Decimal, quantum: Qua
         fail .DivisionByZero
     }
     let c = common_unit(x.unit, quantum.unit)?
-    let exact = x.value().mul(part.val).div(whole.val)?
+    let exact = x.value().mul(part.to_rat()).div(whole.to_rat())?
     let n = round_rat_checked(exact.div(qv)?, mode)?
     Quantity.of_value(move c, Rat.from_bigint(move n).mul(qv))?
 }
@@ -280,11 +280,11 @@ pub fn sum_in(u: Unit, xs: [Quantity]) -> Quantity fails { Undefined } {
         if x.unit != u { break false }
     } else { true }
     if all_same {
-        let acc = Rat.zero()
+        let acc = Decimal.zero()
         for x in xs {
-            acc = acc.add(x.amount.val)
+            acc = acc.add(x.amount)
         }
-        return Quantity { unit: u.clone(), amount: Decimal { val: acc } }
+        return Quantity { unit: u.clone(), amount: acc }
     }
     let acc = Quantity.zero(u.clone())
     for x in xs {
@@ -300,11 +300,11 @@ pub fn sum_all(first: Quantity, rest: [Quantity]) -> Quantity fails { Undefined 
         if x.unit != first.unit { break false }
     } else { true }
     if all_same {
-        let acc = first.amount.val.clone()
+        let acc = first.amount.fast_clone()
         for x in rest {
-            acc = acc.add(x.amount.val)
+            acc = acc.add(x.amount)
         }
-        return Quantity { unit: first.unit.clone(), amount: Decimal { val: acc } }
+        return Quantity { unit: first.unit.clone(), amount: acc }
     }
     let acc = first.clone()
     for x in rest {

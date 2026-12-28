@@ -162,11 +162,9 @@ pub fn Unit.print(u: Unit) -> str {
         .Some(0) => kp,
         .Some(s) => "${kp}×10^${s}",
         .None => {
-            if is_decimal(u.factor) {
-                let d = Decimal { val: u.factor.clone() }
-                "${kp}×${d.to_str()}"
-            } else {
-                "${kp}×${u.factor.num.to_str()}/${u.factor.den.to_str()}"
+            match try Decimal.from_rat(u.factor.clone()) {
+                .Ok(d) => "${kp}×${d.to_str()}",
+                .Err(_) => "${kp}×${u.factor.num.to_str()}/${u.factor.den.to_str()}",
             }
         },
     }

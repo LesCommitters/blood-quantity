@@ -177,7 +177,7 @@ pub fn LogScale.to_quantity(s: LogScale, lvl: Level) -> Quantity fails { Undefin
     match lvl {
         .Nothing => s.reference.times_i64(0),
         .Finite(d) => {
-            let t = d.val.div(Rat.from_i64(s.steps()))?
+            let t = d.to_rat().div(Rat.from_i64(s.steps()))?
             if !t.den.is_one() {
                 fail .NonTerminating
             }

@@ -1297,9 +1297,10 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
     }
     if best_a_kind is .Some(ak) {
         if best_i == 1 {
+            let dummy0 = Quantity.normal_of(ak.clone(), x.value())
             let dummy = Quantity {
-                unit: Unit { kind: ak.clone(), factor: Rat.one(), kind_tag: best_a_tag.clone() },
-                amount: Decimal { val: x.value() },
+                unit: Unit { kind: dummy0.unit.kind, factor: dummy0.unit.factor, kind_tag: best_a_tag.clone() },
+                amount: dummy0.amount,
             }
             if compact_unit_with_prec(v, dummy, prec) is .Some(au) {
                 if au.factor != Rat.one() {
@@ -2374,10 +2375,9 @@ priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units
     }
     let signed_amount = if neg { amount.neg() } else { move amount }
     let final_amount = with_decimals(signed_amount, out_unit, n)?
-    if is_decimal(final_amount) {
-        Quantity.make(Decimal { val: final_amount }, move out_unit)
-    } else {
-        fail Error.new("an amount with no finite decimal")
+    match try Decimal.from_rat(move final_amount) {
+        .Ok(d) => Quantity.make(move d, move out_unit),
+        .Err(_) => fail Error.new("an amount with no finite decimal"),
     }
 }
 
@@ -2895,33 +2895,13 @@ pub fn Compiled.encode_into(c: Compiled, x: Quantity, mut out: std.bytes.Bytes) 
             let bslot = compiled_sym_slot(x.unit.kind.packed)
             if c.base_kind_keys[bslot] == x.unit.kind.packed {
                 let tok = c.base_kind_toks[bslot]
-                let r = x.amount.val
-                if r.num.limbs.len() == 0 && r.den.limbs.len() == 0 && r.den.small <= 100 && (100 % r.den.small == 0) &&
-                    r.num.small > -90000000000000000 && r.num.small < 90000000000000000 {
-                    let num = r.num.small
-                    let den = r.den.small
-                    let (m, frac): (i64, u64) = if den == 1 {
-                        (num, 0)
-                    } else if 10 % den == 0 {
-                        (num * (10 / den), 1)
-                    } else {
-                        (num * (100 / den), 2)
-                    }
-                    let df = (BigInt.from_i64(m), frac)
-                    format_quantity_into_buf(n, df, tok, mut out)
-                    return
-                }
-                if decimal_form(r) is .Some(df) {
-                    format_quantity_into_buf(n, df, tok, mut out)
-                    return
-                }
+                format_quantity_into_buf(n, x.amount.form(), tok, mut out)
+                return
             }
         }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
-            if decimal_form(x.amount.val) is .Some(df) {
-                format_quantity_into_buf(n, df, tok, mut out)
-                return
-            }
+            format_quantity_into_buf(n, x.amount.form(), tok, mut out)
+            return
         }
     }
     let s = c.encode(x)?
@@ -2937,29 +2917,11 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
             let bslot = compiled_sym_slot(x.unit.kind.packed)
             if c.base_kind_keys[bslot] == x.unit.kind.packed {
                 let tok = c.base_kind_toks[bslot]
-                let r = x.amount.val
-                if r.num.limbs.len() == 0 && r.den.limbs.len() == 0 && r.den.small <= 100 && (100 % r.den.small == 0) &&
-                    r.num.small > -90000000000000000 && r.num.small < 90000000000000000 {
-                    let num = r.num.small
-                    let den = r.den.small
-                    let (m, frac): (i64, u64) = if den == 1 {
-                        (num, 0)
-                    } else if 10 % den == 0 {
-                        (num * (10 / den), 1)
-                    } else {
-                        (num * (100 / den), 2)
-                    }
-                    return format_quantity_single_buf(n, (BigInt.from_i64(m), frac), tok)
-                }
-                if decimal_form(r) is .Some(df) {
-                    return format_quantity_single_buf(n, df, tok)
-                }
+                return format_quantity_single_buf(n, x.amount.form(), tok)
             }
         }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
-            if decimal_form(x.amount.val) is .Some(df) {
-                return format_quantity_single_buf(n, df, tok)
-            }
+            return format_quantity_single_buf(n, x.amount.form(), tok)
         }
     }
     // Single-buffer fast path for Compiled .Compact on untagged quantities with borrowed pre-sorted ladder

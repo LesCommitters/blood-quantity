@@ -60,7 +60,7 @@ pub fn QuantitySeries.push_mantissa(mut s: QuantitySeries, m: i64) {
 /// Fails with `KindMismatch` if kinds differ, or `OutOfDomain` if not an exact `i64` multiple of `10^s.scale`.
 pub fn QuantitySeries.push(mut s: QuantitySeries, q: quantity.Quantity) fails { quantity.Undefined } {
     let amt = if q.unit == s.unit {
-        q.amount.val.clone()
+        q.amount.to_rat()
     } else {
         if !q.unit.same_kind(s.unit) {
             fail .KindMismatch
@@ -189,7 +189,7 @@ pub fn QuantitySeries.mean_rounded(s: QuantitySeries, out_scale: u64, mode: quan
         fail .DivisionByZero
     }
     let total = s.sum()
-    let ratio = total.amount.val.div(quantity.Rat.from_bigint(quantity.BigInt.from_u64(n)))?
+    let ratio = total.amount.to_rat().div(quantity.Rat.from_bigint(quantity.BigInt.from_u64(n)))?
     let scaled = ratio.mul(quantity.Rat.pow10(out_scale.to_i64()))
     let rounded = quantity.round_rat_checked(scaled, mode)?
     quantity.Quantity {
