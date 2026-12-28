@@ -3186,6 +3186,9 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
         }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
             if x.amount is .Small { m, exp } {
+                if exp <= 0 && exp >= -17 && c.plain_asis && tok.len() + n.space.len() <= 16 {
+                    return format_small_plain_stack(m, exp, "${n.space}${tok}")
+                }
                 if exp <= 0 && exp >= -17 {
                     let out = std.bytes.Bytes.with_capacity(32)
                     format_small_into_buf(n, m, exp, tok, mut out)
