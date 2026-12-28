@@ -411,22 +411,39 @@ priv fn group_digits(g: u32, grouping: Grouping, digits: str) -> Vec<u32> {
 
 priv const DIGITS2: [u8; 200] = b"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
 
-/// Format u64 into a stack-allocated [u8; 24] buffer from the back using DIGITS2.
+/// Format u64 into a stack-allocated [u8; 24] buffer from the back using DIGITS2 and Jeaiii division-free u32 path.
 /// Returns (buf, start_idx) with zero heap allocations.
 priv fn u64_to_stack_buf(v: u64) -> ([u8; 24], u64) {
     let buf: [u8; 24] = [0u8; 24]
-    if v == 0 {
-        buf[23] = '0'
+    if v < 10 {
+        buf[23] = '0' + v.to_u8()
         return (buf, 23)
+    }
+    if v < 100 {
+        let pair = v * 2
+        buf[22] = DIGITS2[pair]
+        buf[23] = DIGITS2[pair + 1]
+        return (buf, 22)
     }
     let idx: u64 = 24
     let cur = v
-    while cur >= 100 {
-        let pair = (cur % 100) * 2
-        cur = cur / 100
-        idx = idx - 2
-        buf[idx] = DIGITS2[pair]
-        buf[idx + 1] = DIGITS2[pair + 1]
+    if cur < 4294967296u64 {
+        while cur >= 100 {
+            let q = (cur * 1374389535u64) >> 37
+            let pair = (cur - q * 100) * 2
+            cur = q
+            idx = idx - 2
+            buf[idx] = DIGITS2[pair]
+            buf[idx + 1] = DIGITS2[pair + 1]
+        }
+    } else {
+        while cur >= 100 {
+            let pair = (cur % 100) * 2
+            cur = cur / 100
+            idx = idx - 2
+            buf[idx] = DIGITS2[pair]
+            buf[idx + 1] = DIGITS2[pair + 1]
+        }
     }
     if cur >= 10 {
         let pair = cur * 2
@@ -441,16 +458,38 @@ priv fn u64_to_stack_buf(v: u64) -> ([u8; 24], u64) {
     (buf, idx)
 }
 
+/// O(1) power of 10 lookup for codec formatting (e in 0..=17).
+priv fn codec_pow10_u64(e: u64) -> u64 {
+    match e {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        3 => 1000,
+        4 => 10000,
+        5 => 100000,
+        6 => 1000000,
+        7 => 10000000,
+        8 => 100000000,
+        9 => 1000000000,
+        10 => 10000000000,
+        11 => 100000000000,
+        12 => 1000000000000,
+        13 => 10000000000000,
+        14 => 100000000000000,
+        15 => 1000000000000000,
+        16 => 10000000000000000,
+        _ => 100000000000000000,
+    }
+}
+
 /// Format non-negative m / 10^e using decimal mark, optional group mark, and grouping style.
 /// Append plain decimal representation directly into an existing Bytes buffer (zero extra string allocations).
 priv fn push_plain_to_bytes(mut out: std.bytes.Bytes, dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e: u64) {
     if m.limbs.len() == 0 && e <= 17 {
         let neg = m.small < 0
         let a: u64 = (if neg { -m.small } else { m.small }).to_u64()
-        let p10: u64 = 1
-        for _ in 0..e { p10 = p10 * 10 }
-        let q = a / p10
-        let rem = a % p10
+        let q: u64 = if e == 0 { a } else if e == 2 && a < 4294967296u64 { (a * 1374389535u64) >> 37 } else { a / codec_pow10_u64(e) }
+        let rem: u64 = if e == 0 { 0 } else if e == 2 && a < 4294967296u64 { a - q * 100 } else { a - q * codec_pow10_u64(e) }
         let (int_buf, int_start) = u64_to_stack_buf(q)
         let n = 24 - int_start
         if neg {
@@ -2053,9 +2092,11 @@ priv fn try_decode_ascii_fast(v: Vocabulary, n: Notation, text: str) -> Option<Q
             .None => return .None,
         }
     }
-    // Check precision excess_decimals if codec has precision
-    if n.precision_for(unit_u.kind).is_some() {
-        return .None
+    // Check precision excess_decimals only if codec has precision
+    if n.precision.is_some() || n.precision_by.len() > 0 {
+        if n.precision_for(unit_u.kind).is_some() {
+            return .None
+        }
     }
     if unit_u.kind.max_abs_exp() > n.read.maximum_exponent {
         return .None
