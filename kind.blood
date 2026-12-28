@@ -257,23 +257,41 @@ priv fn merge_entries(a: [KindEntry], b: [KindEntry]) -> Vec<KindEntry> {
     out
 }
 
+/// SWAR 7-lane SI dimension multiply directly on two packed `u64` words (zero allocations, ~7 ALU ops).
+/// Returns `.None` only if any exponent overflows `[-127, +127]`.
+pub fn packed_mul(a: u64, b: u64) -> Option<u64> {
+    let mask56: u64 = 72057594037927935 // 0x00FF_FFFF_FFFF_FFFF
+    let bit6: u64 = 18085043209519168 // 0x0040_4040_4040_4040
+    let bit7: u64 = 36170086419038336 // 0x0080_8080_8080_8080
+    let ones: u64 = 282578800148737 // 0x0001_0101_0101_0101
+    // Every byte in [64, 191] (e in [-64, +63]) iff (bit7 ^ bit6) == 1 in all 7 lanes
+    if ((((a >> 1) ^ a) & bit6) == bit6) && ((((b >> 1) ^ b) & bit6) == bit6) {
+        let a_s = (a & mask56) - bit6
+        let b_s = (b & mask56) - bit6
+        let sum = a_s + b_s
+        // Reject only if any lane became 0 (i.e. -64 + -64 = -128)
+        if (((sum - ones) & (std.u64.MAX ^ sum)) & bit7) == 0 {
+            return .Some(PACKED_FLAG | sum)
+        }
+    }
+    let out = packed_zero_word()
+    for slot in 0..7u64 {
+        let s = packed_get(a, slot) + packed_get(b, slot)
+        if s < -127 || s > 127 {
+            return .None
+        }
+        if s != 0 {
+            out = packed_set(out, slot, s)
+        }
+    }
+    .Some(out)
+}
+
 /// Product of two kinds: exponents add, result stays canonical. Zero heap allocations for packed SI kinds.
 pub fn Kind.mul(a: Kind, b: Kind) -> Kind {
     if a.is_packed() && b.is_packed() {
-        let out = packed_zero_word()
-        let overflow = for slot in 0..7u64 {
-            let s = packed_get(a.packed, slot) + packed_get(b.packed, slot)
-            if s < -127 || s > 127 {
-                break true
-            }
-            if s != 0 {
-                out = packed_set(out, slot, s)
-            }
-        } else {
-            false
-        }
-        if !overflow {
-            return make_packed(out)
+        if packed_mul(a.packed, b.packed) is .Some(p) {
+            return make_packed(p)
         }
     }
     let ae = a.to_entries()

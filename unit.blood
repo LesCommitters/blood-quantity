@@ -154,11 +154,11 @@ pub fn Unit.one() -> Unit {
 pub fn Unit.mul(a: Unit, b: Unit) -> Unit {
     match (a, b) {
         (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
-            let mk = Kind { packed: k1, entries: [] }.mul(Kind { packed: k2, entries: [] })
-            if mk.is_packed() {
-                return Unit.Pow10 { kind: mk.packed, exp: e1 + e2 }
+            if packed_mul(k1, k2) is .Some(mk) {
+                return Unit.Pow10 { kind: mk, exp: e1 + e2 }
             }
-            Unit.Full([UnitFull { kind: mk, factor: Rat.pow10(e1 + e2), kind_tag: .None }])
+            let fk = Kind { packed: k1, entries: [] }.mul(Kind { packed: k2, entries: [] })
+            Unit.Full([UnitFull { kind: fk, factor: Rat.pow10(e1 + e2), kind_tag: .None }])
         },
         _ => Unit.from_parts(a.kind().mul(b.kind()), a.factor().mul(b.factor()), .None),
     }
