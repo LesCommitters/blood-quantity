@@ -422,11 +422,82 @@ pub fn FastQuantity.encode_plain_into(x: FastQuantity, sym: str, mut out: std.by
 }
 
 /// Metadata for an interned unit inside a `UnitRegistry`.
+/// Stores canonical 2-5 / coprime-to-10 factorization: `factor = 2^e2 * 5^e5 * (core_num / core_den)`
+/// with `gcd(core_num, 10) == 1` and `gcd(core_den, 10) == 1`, enabling O(1) exact register conversion
+/// for non-decimal units (`min`, `h`, `ft`, `in`, `°F`) with zero `Rat` or `strip25` allocations.
 pub struct UnitMeta {
     pub unit: Unit,
     pub symbol: str,
     pub kind_id: u32,
     pub dec_exp: Option<i32>,
+    pub e2: i32,
+    pub e5: i32,
+    pub core_num: i64,
+    pub core_den: i64,
+    pub has_factor25: bool,
+}
+
+priv fn fast_gcd_i64(a: i64, b: i64) -> i64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+priv fn factor25_rat(r: Rat) -> (i32, i32, i64, i64, bool) {
+    if r.num.limbs.len() != 0 || r.den.limbs.len() != 0 || r.num.small <= 0 || r.den.small <= 0 {
+        return (0, 0, 1, 1, false)
+    }
+    let n = r.num.small
+    let d = r.den.small
+    let e2: i32 = 0
+    let e5: i32 = 0
+    while (n & 1) == 0 {
+        n = n >> 1
+        e2 = e2 + 1
+    }
+    while n % 5 == 0 {
+        n = n / 5
+        e5 = e5 + 1
+    }
+    while (d & 1) == 0 {
+        d = d >> 1
+        e2 = e2 - 1
+    }
+    while d % 5 == 0 {
+        d = d / 5
+        e5 = e5 - 1
+    }
+    (e2, e5, n, d, true)
+}
+
+priv fn checked_mul_pow2_i64(m: i64, k: i32) -> Option<i64> {
+    if k == 0 || m == 0 {
+        return .Some(m)
+    }
+    if k < 0 || k >= 63 {
+        return .None
+    }
+    let p: i64 = 1i64 << k.to_i64()
+    checked_mul_i64(m, p)
+}
+
+priv fn checked_mul_pow5_i64(m: i64, k: i32) -> Option<i64> {
+    if k == 0 || m == 0 {
+        return .Some(m)
+    }
+    if k < 0 || k > 27 {
+        return .None
+    }
+    let cur = m
+    for _ in 0..k.to_u64() {
+        cur = checked_mul_i64(cur, 5)?
+    }
+    .Some(cur)
 }
 
 /// Helper: extract exact power-of-ten exponent `k` if `r == 10^k` for `|k| <= 18`.
@@ -549,11 +620,17 @@ pub fn UnitRegistry.register(mut r: UnitRegistry, symbol: str, unit: Unit) -> u3
     }
     let id = r.units.len().to_u32()
     let de = rat_dec_exp(unit.factor)
+    let (e2, e5, cn, cd, has25) = factor25_rat(unit.factor)
     r.units.push(UnitMeta {
         unit: unit.clone(),
         symbol: symbol.clone(),
         kind_id: kid,
         dec_exp: de,
+        e2: e2,
+        e5: e5,
+        core_num: cn,
+        core_den: cd,
+        has_factor25: has25,
     })
     r.by_unit.insert(unit.clone(), id)
     if symbol.len() > 0 {
@@ -625,6 +702,15 @@ pub fn UnitRegistry.add(r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> Fa
             return a.add_same(b_conv)?
         }
     }
+    // Non-decimal exact 2-5/core unit path (e.g. 1 h + 30 min = 1.5 h, 1 h + 1 min = 61 min, 1 ft + 1 m = 1.3048 m)
+    if ma.has_factor25 && mb.has_factor25 {
+        if (try r.convert(b, a.unit_id)) is .Ok(b_in_a) {
+            return a.add_same(b_in_a)?
+        }
+        if (try r.convert(a, b.unit_id)) is .Ok(a_in_b) {
+            return a_in_b.add_same(b)?
+        }
+    }
     fail .OutOfDomain
 }
 
@@ -656,7 +742,9 @@ pub fn UnitRegistry.mul(mut r: UnitRegistry, a: FastQuantity, b: FastQuantity) -
     FastQuantity { mantissa: prod_m, scale: a.scale + b.scale, unit_id: prod_uid }
 }
 
-/// Exact unit conversion for decimal-related units in registers (O(1)).
+/// Exact unit conversion in registers (O(1)) for both decimal units (`km -> m`) and
+/// non-decimal 2-5/core units (`h -> s`, `60 min -> 1 h`, `ft -> m`, `°F -> K`).
+/// Returns `.NonTerminating` when the exact quotient has no finite decimal (e.g. `1 min -> h`).
 pub fn UnitRegistry.convert(r: UnitRegistry, x: FastQuantity, target_id: u32) -> FastQuantity fails { Undefined } {
     if x.unit_id == target_id {
         return x
@@ -668,6 +756,50 @@ pub fn UnitRegistry.convert(r: UnitRegistry, x: FastQuantity, target_id: u32) ->
     }
     if mx.dec_exp is .Some(ex) && mt.dec_exp is .Some(et) {
         return FastQuantity { mantissa: x.mantissa, scale: x.scale + (ex - et), unit_id: target_id }
+    }
+    if mx.has_factor25 && mt.has_factor25 {
+        let num_core = match checked_mul_i64(mx.core_num, mt.core_den) {
+            .Some(v) => v,
+            .None => fail .OutOfDomain,
+        }
+        let den_core = match checked_mul_i64(mx.core_den, mt.core_num) {
+            .Some(v) => v,
+            .None => fail .OutOfDomain,
+        }
+        let g = fast_gcd_i64(num_core, den_core)
+        let cn = num_core / g
+        let cd = den_core / g
+        let m = x.mantissa
+        if cd != 1 {
+            if m % cd != 0 {
+                fail .NonTerminating
+            }
+            m = m / cd
+        }
+        if cn != 1 {
+            m = match checked_mul_i64(m, cn) {
+                .Some(v) => v,
+                .None => fail .OutOfDomain,
+            }
+        }
+        let de2 = mx.e2 - mt.e2
+        let de5 = mx.e5 - mt.e5
+        let s10 = if de2 < de5 { de2 } else { de5 }
+        let r2 = de2 - s10
+        let r5 = de5 - s10
+        if r2 > 0 {
+            m = match checked_mul_pow2_i64(m, r2) {
+                .Some(v) => v,
+                .None => fail .OutOfDomain,
+            }
+        }
+        if r5 > 0 {
+            m = match checked_mul_pow5_i64(m, r5) {
+                .Some(v) => v,
+                .None => fail .OutOfDomain,
+            }
+        }
+        return FastQuantity { mantissa: m, scale: x.scale + s10, unit_id: target_id }
     }
     fail .OutOfDomain
 }

@@ -71,3 +71,45 @@ test "tiny quantity 8-byte bit-packed zero-unpack ops" {
     let total = TinyQuantity.sum_slice(xs.view_of())?
     assert total.mantissa() == 14049 && total.scale() == -2
 }
+
+test "fast quantity 2-5 coprime-to-10 non-decimal unit conversion and add" {
+    let reg = UnitRegistry.new()
+    let s_id = reg.register("s", Unit.base(Kind.base("s")))
+    let min_id = reg.register("min", Unit { kind: Kind.base("s"), factor: Rat.from_i64(60) })
+    let h_id = reg.register("h", Unit { kind: Kind.base("s"), factor: Rat.from_i64(3600) })
+    let m_id = reg.register("m", Unit.base(Kind.base("m")))
+    let ft_id = reg.register("ft", Unit { kind: Kind.base("m"), factor: Rat.from_i64_pair(3048, 10000)? })
+    let k_id = reg.register("K", Unit.base(Kind.base("K")))
+    let degf_id = reg.register("degF", Unit { kind: Kind.base("K"), factor: Rat.from_i64_pair(5, 9)? })
+
+    // 2 h -> 7200 s
+    let two_h = FastQuantity.make(2, 0, h_id)
+    let in_s = reg.convert(two_h, s_id)?
+    assert reg.encode(in_s) == "7200 s"
+
+    // 60 min -> 1 h (exact: 60 % 3 == 0)
+    let sixty_min = FastQuantity.make(60, 0, min_id)
+    let in_h = reg.convert(sixty_min, h_id)?
+    assert reg.encode(in_h) == "1 h"
+
+    // 1 min -> h (non-terminating: 1 % 3 != 0)
+    let one_min = FastQuantity.make(1, 0, min_id)
+    let bad = try reg.convert(one_min, h_id)
+    assert bad is .Err(.NonTerminating)
+
+    // 1 h + 30 min = 1.5 h (keeps first unit when second converts exactly)
+    let half_h = reg.add(FastQuantity.make(1, 0, h_id), FastQuantity.make(30, 0, min_id))?
+    assert reg.encode(half_h) == "1.5 h"
+
+    // 1 h + 1 min = 61 min (falls back to second unit when second doesn't convert into first)
+    let sixty_one_min = reg.add(FastQuantity.make(1, 0, h_id), one_min)?
+    assert reg.encode(sixty_one_min) == "61 min"
+
+    // 1 ft + 1 m = 1.3048 m
+    let len_sum = reg.add(FastQuantity.make(1, 0, ft_id), FastQuantity.make(1, 0, m_id))?
+    assert reg.encode(len_sum) == "1.3048 m"
+
+    // 18 degF -> 10 K
+    let dtemp = reg.convert(FastQuantity.make(18, 0, degf_id), k_id)?
+    assert reg.encode(dtemp) == "10 K"
+}

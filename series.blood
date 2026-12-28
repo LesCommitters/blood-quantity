@@ -552,6 +552,7 @@ pub fn QuantitySeries.sum_par(s: QuantitySeries) -> Quantity needs { std.tasks.T
     Quantity { unit: s.unit.clone(), amount: Decimal.make_i64(total, s.scale) }
 }
 
+
 /// Multi-core parallel exact sum over 4-byte `CompactSeries` using `std.tasks.par_map`.
 pub fn CompactSeries.sum_par(s: CompactSeries) -> Quantity needs { std.tasks.Tasks } {
     let n = s.mantissas.len()
@@ -575,4 +576,195 @@ pub fn CompactSeries.sum_par(s: CompactSeries) -> Quantity needs { std.tasks.Tas
         total = total + p
     }
     Quantity { unit: s.unit.clone(), amount: Decimal.make_i64(total, s.scale) }
+}
+
+/// Sparse exact escape entry for an outlier slot in a `QuantityBlock`.
+pub struct EscapedSlot {
+    pub idx: u8,
+    pub val: Quantity,
+}
+
+/// 64-slot adaptive unit-and-scale-factored exact block (`Block64`).
+/// Homogeneous slots sit in a contiguous 512-byte `[i64; 64]` lane (`escape_mask == 0`, L1-resident SIMD);
+/// any slot with a mixed unit, finer scale, or >64-bit mantissa sets its bit in `escape_mask` and spills
+/// losslessly into `escapes` without de-optimizing the rest of the block or series.
+pub struct QuantityBlock {
+    pub unit: Unit,
+    pub scale: i64,
+    pub escape_mask: u64,
+    pub len: u64,
+    pub max_abs: u64,
+    pub lanes: [i64; 64],
+    pub escapes: Vec<EscapedSlot>,
+}
+
+priv fn QuantityBlock.new(move unit: Unit, scale: i64) -> QuantityBlock {
+    QuantityBlock {
+        unit,
+        scale,
+        escape_mask: 0,
+        len: 0,
+        max_abs: 0,
+        lanes: [0; 64],
+        escapes: [],
+    }
+}
+
+/// 100% spec-complete adaptive columnar container over 64-slot `QuantityBlock`s.
+/// Runs at unboxed SIMD speed on homogeneous blocks while seamlessly handling sparse
+/// mixed units (`1 ft` in a block of `m`), finer scales, and >64-bit `BigInt` outliers.
+pub struct AdaptiveSeries {
+    pub unit: Unit,
+    pub scale: i64,
+    pub blocks: Vec<QuantityBlock>,
+    pub total_len: u64,
+}
+
+pub fn AdaptiveSeries.new(move unit: Unit, scale: i64) -> AdaptiveSeries {
+    AdaptiveSeries {
+        unit,
+        scale,
+        blocks: [],
+        total_len: 0,
+    }
+}
+
+pub fn AdaptiveSeries.len(s: AdaptiveSeries) -> u64 {
+    s.total_len
+}
+
+priv fn AdaptiveSeries.ensure_block(mut s: AdaptiveSeries) -> u64 {
+    let nb = s.blocks.len()
+    if nb == 0 || s.blocks[nb - 1].len == 64 {
+        s.blocks.push(QuantityBlock.new(s.unit.fast_clone(), s.scale))
+        return nb
+    }
+    nb - 1
+}
+
+/// O(1) zero-allocation push of a homogeneous mantissa (`m * 10^scale` in `s.unit`).
+pub fn AdaptiveSeries.push_mantissa(mut s: AdaptiveSeries, m: i64) {
+    let bi = s.ensure_block()
+    let idx = s.blocks[bi].len
+    s.blocks[bi].lanes[idx] = m
+    s.blocks[bi].len = idx + 1
+    let a = abs_u64(m)
+    if a > s.blocks[bi].max_abs {
+        s.blocks[bi].max_abs = a
+    }
+    s.total_len = s.total_len + 1
+}
+
+priv fn block_pow10_i64(e: u64) -> i64 {
+    let p: i64 = 1
+    for _ in 0..e {
+        p = p * 10
+    }
+    p
+}
+
+/// Push any exact `Quantity`: stores unboxed in the dense `[i64; 64]` lane when `(unit, scale)` fits,
+/// otherwise sets the slot's `escape_mask` bit and spills only that slot to `escapes`.
+pub fn AdaptiveSeries.push(mut s: AdaptiveSeries, q: Quantity) {
+    let bi = s.ensure_block()
+    let idx = s.blocks[bi].len
+    if q.unit == s.blocks[bi].unit {
+        let (m, n) = q.amount.form()
+        let q_scale = -(n.to_i64())
+        let b_scale = s.blocks[bi].scale
+        if q_scale >= b_scale && (q_scale - b_scale) <= 18 {
+            if m.to_i64() is .Some(mi) {
+                let shift = (q_scale - b_scale).to_u64()
+                let p10 = block_pow10_i64(shift)
+                let am = abs_u64(mi)
+                if p10 == 1 || am <= (std.i64.MAX.to_u64() / p10.to_u64()) {
+                    let scaled = mi * p10
+                    s.blocks[bi].lanes[idx] = scaled
+                    s.blocks[bi].len = idx + 1
+                    let a = abs_u64(scaled)
+                    if a > s.blocks[bi].max_abs {
+                        s.blocks[bi].max_abs = a
+                    }
+                    s.total_len = s.total_len + 1
+                    return
+                }
+            }
+        }
+    }
+    // Spill only this slot to the sparse escape lane (dense slot stays 0 so vectorized sums ignore it)
+    s.blocks[bi].lanes[idx] = 0
+    s.blocks[bi].escape_mask = s.blocks[bi].escape_mask | (1u64 << idx)
+    s.blocks[bi].escapes.push(EscapedSlot { idx: idx.to_u8(), val: q.fast_clone() })
+    s.blocks[bi].len = idx + 1
+    s.total_len = s.total_len + 1
+}
+
+/// 100% exact sum across all blocks: 4-way unrolled SIMD over dense `[i64; 64]` lanes
+/// plus exact `Quantity.add_assign` only for escaped outlier slots.
+pub fn AdaptiveSeries.sum(s: AdaptiveSeries) -> Quantity fails { Undefined } {
+    if s.total_len == 0 {
+        return Quantity.zero(s.unit.fast_clone())
+    }
+    let dense_total = BigInt.zero()
+    let fast_acc: i64 = 0
+    let fast_used = false
+    let safe_limit: i64 = 4000000000000000000 // 4 * 10^18
+    let nb = s.blocks.len()
+    for bi in 0..nb {
+        let blk = s.blocks[bi]
+        let n = blk.len
+        if blk.max_abs <= 140000000000000000u64 {
+            // 64 * 1.4e17 < 9.0e18 < i64.MAX: zero-branch 4-way unrolled sum over all 64 lanes
+            let a0: i64 = 0
+            let a1: i64 = 0
+            let a2: i64 = 0
+            let a3: i64 = 0
+            let i: u64 = 0
+            let limit = n & (std.u64.MAX ^ 3u64)
+            while i < limit {
+                a0 = a0 + blk.lanes[i]
+                a1 = a1 + blk.lanes[i + 1]
+                a2 = a2 + blk.lanes[i + 2]
+                a3 = a3 + blk.lanes[i + 3]
+                i = i + 4
+            }
+            let bsum = (a0 + a1) + (a2 + a3)
+            while i < n {
+                bsum = bsum + blk.lanes[i]
+                i = i + 1
+            }
+            if !fast_used && bsum > -safe_limit && bsum < safe_limit && fast_acc > -safe_limit && fast_acc < safe_limit {
+                fast_acc = fast_acc + bsum
+            } else {
+                if !fast_used {
+                    dense_total = BigInt.from_i64(fast_acc)
+                    fast_acc = 0
+                    fast_used = true
+                }
+                dense_total = dense_total.add(BigInt.from_i64(bsum))
+            }
+        } else {
+            if !fast_used {
+                dense_total = BigInt.from_i64(fast_acc)
+                fast_acc = 0
+                fast_used = true
+            }
+            for i in 0..n {
+                dense_total = dense_total.add(BigInt.from_i64(blk.lanes[i]))
+            }
+        }
+    }
+    let result = if !fast_used {
+        Quantity { unit: s.unit.fast_clone(), amount: Decimal.make_i64(fast_acc, s.scale) }
+    } else {
+        Quantity { unit: s.unit.fast_clone(), amount: Decimal.make(move dense_total, s.scale) }
+    }
+    for bi in 0..nb {
+        if s.blocks[bi].escape_mask != 0 {
+            for e in s.blocks[bi].escapes {
+                result.add_assign(e.val)?
+            }
+        }
+    }
+    result
 }
