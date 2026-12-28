@@ -55,7 +55,33 @@ priv fn checked_sub_i64(a: i64, b: i64) -> Option<i64> {
     .Some(a - b)
 }
 
+priv fn fast_max_mul_pow10(e: i32) -> i64 {
+    match e {
+        1 => 922337203685477580,
+        2 => 92233720368547758,
+        3 => 9223372036854775,
+        4 => 922337203685477,
+        5 => 92233720368547,
+        6 => 9223372036854,
+        7 => 922337203685,
+        8 => 92233720368,
+        9 => 9223372036,
+        10 => 922337203,
+        11 => 92233720,
+        12 => 9223372,
+        13 => 922337,
+        14 => 92233,
+        15 => 9223,
+        16 => 922,
+        17 => 92,
+        _ => 9,
+    }
+}
+
 priv fn checked_mul_i64(a: i64, b: i64) -> Option<i64> {
+    if a >= -3037000499 && a <= 3037000499 && b >= -3037000499 && b <= 3037000499 {
+        return .Some(a * b)
+    }
     if a == 0 || b == 0 {
         return .Some(0)
     }
@@ -78,8 +104,11 @@ priv fn checked_scale10_i64(m: i64, shift: i32) -> Option<i64> {
     if shift < 0 || shift > 18 {
         return .None
     }
-    let p = fast_pow10_i64(shift.to_u64())
-    checked_mul_i64(m, p)
+    let lim = fast_max_mul_pow10(shift)
+    if m > lim || m < -lim {
+        return .None
+    }
+    .Some(m * fast_pow10_i64(shift.to_u64()))
 }
 
 pub fn FastQuantity.make(mantissa: i64, scale: i32, unit_id: u32) -> FastQuantity {
@@ -759,6 +788,34 @@ pub fn UnitRegistry.convert(r: UnitRegistry, x: FastQuantity, target_id: u32) ->
         return FastQuantity { mantissa: x.mantissa, scale: x.scale + (ex - et), unit_id: target_id }
     }
     if mx.has_factor25 && mt.has_factor25 {
+        let m = x.mantissa
+        if mx.core_den == 1 && mt.core_num == 1 && mt.core_den == 1 {
+            // Fast integer-core conversion to base unit (e.g. h -> s, min -> s, ft -> m): zero GCD, zero sdiv!
+            let de2 = mx.e2 - mt.e2
+            let de5 = mx.e5 - mt.e5
+            let s10 = if de2 < de5 { de2 } else { de5 }
+            let r2 = de2 - s10
+            let r5 = de5 - s10
+            if mx.core_num != 1 {
+                m = match checked_mul_i64(m, mx.core_num) {
+                    .Some(v) => v,
+                    .None => fail .OutOfDomain,
+                }
+            }
+            if r2 > 0 {
+                m = match checked_mul_pow2_i64(m, r2) {
+                    .Some(v) => v,
+                    .None => fail .OutOfDomain,
+                }
+            }
+            if r5 > 0 {
+                m = match checked_mul_pow5_i64(m, r5) {
+                    .Some(v) => v,
+                    .None => fail .OutOfDomain,
+                }
+            }
+            return FastQuantity { mantissa: m, scale: x.scale + s10, unit_id: target_id }
+        }
         let num_core = match checked_mul_i64(mx.core_num, mt.core_den) {
             .Some(v) => v,
             .None => fail .OutOfDomain,
@@ -770,7 +827,6 @@ pub fn UnitRegistry.convert(r: UnitRegistry, x: FastQuantity, target_id: u32) ->
         let g = fast_gcd_i64(num_core, den_core)
         let cn = num_core / g
         let cd = den_core / g
-        let m = x.mantissa
         if cd != 1 {
             if m % cd != 0 {
                 fail .NonTerminating

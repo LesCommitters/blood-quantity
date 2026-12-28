@@ -350,9 +350,9 @@ pub fn Decimal.add(a: Decimal, b: Decimal) -> Decimal {
             if ae > be {
                 let diff = (ae - be).to_u64()
                 if diff <= 17 {
-                    let p = dec_pow10_u64(diff)
                     let amag: u64 = (if am < 0 { -am } else { am }).to_u64()
-                    if amag < 1000000000000000000u64 / p {
+                    if amag < dec_pow10_u64(18 - diff) {
+                        let p = dec_pow10_u64(diff)
                         let scaled = (amag * p).to_i64()
                         let sa = if am < 0 { -scaled } else { scaled }
                         let s = sa + bm
@@ -368,9 +368,9 @@ pub fn Decimal.add(a: Decimal, b: Decimal) -> Decimal {
             }
             let diff = (be - ae).to_u64()
             if diff <= 17 {
-                let p = dec_pow10_u64(diff)
                 let bmag: u64 = (if bm < 0 { -bm } else { bm }).to_u64()
-                if bmag < 1000000000000000000u64 / p {
+                if bmag < dec_pow10_u64(18 - diff) {
+                    let p = dec_pow10_u64(diff)
                     let scaled = (bmag * p).to_i64()
                     let sb = if bm < 0 { -scaled } else { scaled }
                     let s = am + sb
@@ -393,6 +393,96 @@ pub fn Decimal.add(a: Decimal, b: Decimal) -> Decimal {
             }
             add_big(a.mantissa(), a.exponent(), b.mantissa(), b.exponent())
         },
+    }
+}
+
+/// Exact decimal addition `a + b * 10^b_shift` in registers without constructing an intermediate `Decimal`.
+pub fn Decimal.add_shifted(a: Decimal, b: Decimal, b_shift: i64) -> Decimal {
+    if b_shift == 0 {
+        return a.add(b)
+    }
+    match (a, b) {
+        (.Small { m: am, exp: ae }, .Small { m: bm, exp: be0 }) => {
+            if bm == 0 {
+                return Decimal.Small { m: am, exp: ae }
+            }
+            let be = be0 + b_shift
+            if ae == be {
+                let s = am + bm
+                if s == 0 {
+                    return Decimal.Small { m: 0, exp: 0 }
+                }
+                if s > -1000000000000000000 && s < 1000000000000000000 {
+                    return Decimal.Small { m: s, exp: ae }
+                }
+                return Decimal.from_parts(BigInt.from_i64(am).add(BigInt.from_i64(bm)), ae)
+            }
+            if am == 0 {
+                return Decimal.Small { m: bm, exp: be }
+            }
+            if ae > be {
+                let diff = (ae - be).to_u64()
+                if diff <= 17 {
+                    let amag: u64 = (if am < 0 { -am } else { am }).to_u64()
+                    if amag < dec_pow10_u64(18 - diff) {
+                        let scaled = (amag * dec_pow10_u64(diff)).to_i64()
+                        let sa = if am < 0 { -scaled } else { scaled }
+                        let s = sa + bm
+                        if s == 0 {
+                            return Decimal.Small { m: 0, exp: 0 }
+                        }
+                        if s > -1000000000000000000 && s < 1000000000000000000 {
+                            return Decimal.Small { m: s, exp: be }
+                        }
+                    }
+                }
+                return Decimal.from_parts(BigInt.from_i64(am).mul(BigInt.pow10(diff)).add(BigInt.from_i64(bm)), be)
+            }
+            let diff = (be - ae).to_u64()
+            if diff <= 17 {
+                let bmag: u64 = (if bm < 0 { -bm } else { bm }).to_u64()
+                if bmag < dec_pow10_u64(18 - diff) {
+                    let scaled = (bmag * dec_pow10_u64(diff)).to_i64()
+                    let sb = if bm < 0 { -scaled } else { scaled }
+                    let s = am + sb
+                    if s == 0 {
+                        return Decimal.Small { m: 0, exp: 0 }
+                    }
+                    if s > -1000000000000000000 && s < 1000000000000000000 {
+                        return Decimal.Small { m: s, exp: ae }
+                    }
+                }
+            }
+            Decimal.from_parts(BigInt.from_i64(am).add(BigInt.from_i64(bm).mul(BigInt.pow10(diff))), ae)
+        },
+        _ => a.add(b.scale_pow10(b_shift)),
+    }
+}
+
+/// Exact decimal subtraction `a - b * 10^b_shift` in registers without constructing an intermediate `Decimal`.
+pub fn Decimal.sub_shifted(a: Decimal, b: Decimal, b_shift: i64) -> Decimal {
+    if b_shift == 0 {
+        return a.sub(b)
+    }
+    match (a, b) {
+        (.Small { m: am, exp: ae }, .Small { m: bm, exp: be0 }) => {
+            if bm == 0 {
+                return Decimal.Small { m: am, exp: ae }
+            }
+            let be = be0 + b_shift
+            if ae == be {
+                let s = am - bm
+                if s == 0 {
+                    return Decimal.Small { m: 0, exp: 0 }
+                }
+                if s > -1000000000000000000 && s < 1000000000000000000 {
+                    return Decimal.Small { m: s, exp: ae }
+                }
+                return Decimal.from_parts(BigInt.from_i64(am).sub(BigInt.from_i64(bm)), ae)
+            }
+            a.add_shifted(Decimal.Small { m: -bm, exp: be0 }, b_shift)
+        },
+        _ => a.sub(b.scale_pow10(b_shift)),
     }
 }
 
@@ -710,6 +800,52 @@ impl std.Eq for Decimal {
     }
 }
 
+/// Zero-allocation comparison of `a` against `b * 10^b_shift` in registers (no intermediate `Decimal`, no `udiv`).
+pub fn Decimal.cmp_shifted(a: Decimal, b: Decimal, b_shift: i64) -> Ordering {
+    match (a, b) {
+        (.Small { m: am, exp: ae }, .Small { m: bm, exp: be0 }) => {
+            let be = if bm == 0 { 0 } else { be0 + b_shift }
+            if ae == be {
+                return if am < bm { .Less } else if am > bm { .Greater } else { .Equal }
+            }
+            if am == 0 {
+                return if bm == 0 { .Equal } else if bm > 0 { .Less } else { .Greater }
+            }
+            if bm == 0 {
+                return if am > 0 { .Greater } else { .Less }
+            }
+            let aneg = am < 0
+            let bneg = bm < 0
+            if aneg != bneg {
+                return if aneg { .Less } else { .Greater }
+            }
+            if ae > be {
+                let diff = (ae - be).to_u64()
+                if diff <= 17 {
+                    let amag: u64 = (if aneg { -am } else { am }).to_u64()
+                    if amag < dec_pow10_u64(18 - diff) {
+                        let scaled = (amag * dec_pow10_u64(diff)).to_i64()
+                        let sa = if aneg { -scaled } else { scaled }
+                        return if sa < bm { .Less } else if sa > bm { .Greater } else { .Equal }
+                    }
+                }
+                return if aneg { .Less } else { .Greater }
+            }
+            let diff = (be - ae).to_u64()
+            if diff <= 17 {
+                let bmag: u64 = (if bneg { -bm } else { bm }).to_u64()
+                if bmag < dec_pow10_u64(18 - diff) {
+                    let scaled = (bmag * dec_pow10_u64(diff)).to_i64()
+                    let sb = if bneg { -scaled } else { scaled }
+                    return if am < sb { .Less } else if am > sb { .Greater } else { .Equal }
+                }
+            }
+            if bneg { .Greater } else { .Less }
+        },
+        _ => a.cmp(b.scale_pow10(b_shift)),
+    }
+}
+
 impl std.Ord for Decimal {
     pub fn cmp(a: Decimal, b: Decimal) -> Ordering {
         match (a, b) {
@@ -728,40 +864,28 @@ impl std.Ord for Decimal {
                 if aneg != bneg {
                     return if aneg { .Less } else { .Greater }
                 }
-                let amag: u64 = (if aneg { -am } else { am }).to_u64()
-                let bmag: u64 = (if bneg { -bm } else { bm }).to_u64()
-                let ord_a = dec_digits_u64(amag).to_i64() + ae
-                let ord_b = dec_digits_u64(bmag).to_i64() + be
-                if ord_a != ord_b {
-                    let mag_cmp = if ord_a < ord_b { Ordering.Less } else { Ordering.Greater }
-                    return if aneg {
-                        if mag_cmp == .Less { .Greater } else { .Less }
-                    } else {
-                        mag_cmp
-                    }
-                }
                 if ae > be {
                     let diff = (ae - be).to_u64()
                     if diff <= 17 {
-                        let p = dec_pow10_u64(diff)
-                        if amag < 1000000000000000000u64 / p {
-                            let scaled = (amag * p).to_i64()
+                        let amag: u64 = (if aneg { -am } else { am }).to_u64()
+                        if amag < dec_pow10_u64(18 - diff) {
+                            let scaled = (amag * dec_pow10_u64(diff)).to_i64()
                             let sa = if aneg { -scaled } else { scaled }
                             return if sa < bm { .Less } else if sa > bm { .Greater } else { .Equal }
                         }
                     }
-                    return BigInt.from_i64(am).mul(BigInt.pow10(diff)).cmp(BigInt.from_i64(bm))
+                    return if aneg { .Less } else { .Greater }
                 }
                 let diff = (be - ae).to_u64()
                 if diff <= 17 {
-                    let p = dec_pow10_u64(diff)
-                    if bmag < 1000000000000000000u64 / p {
-                        let scaled = (bmag * p).to_i64()
+                    let bmag: u64 = (if bneg { -bm } else { bm }).to_u64()
+                    if bmag < dec_pow10_u64(18 - diff) {
+                        let scaled = (bmag * dec_pow10_u64(diff)).to_i64()
                         let sb = if bneg { -scaled } else { scaled }
                         return if am < sb { .Less } else if am > sb { .Greater } else { .Equal }
                     }
                 }
-                BigInt.from_i64(am).cmp(BigInt.from_i64(bm).mul(BigInt.pow10(diff)))
+                if bneg { .Greater } else { .Less }
             },
             _ => {
                 let am = a.mantissa()

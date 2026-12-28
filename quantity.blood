@@ -62,7 +62,7 @@ pub fn Quantity.equiv(x: Quantity, y: Quantity) -> bool {
             if e1 == e2 {
                 return x.amount == y.amount
             }
-            return x.amount == y.amount.scale_pow10(e2 - e1)
+            return x.amount.cmp_shifted(y.amount, e2 - e1) == .Equal
         },
         _ => {
             if x.unit == y.unit {
@@ -125,7 +125,7 @@ pub fn Quantity.compare_same(x: Quantity, y: Quantity) -> Ordering fails { Undef
             return if e1 == e2 {
                 x.amount.cmp(y.amount)
             } else {
-                x.amount.cmp(y.amount.scale_pow10(e2 - e1))
+                x.amount.cmp_shifted(y.amount, e2 - e1)
             }
         },
         _ => {
@@ -146,7 +146,7 @@ pub fn Quantity.min(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
             if k1 != k2 {
                 fail .KindMismatch
             }
-            let le = if e1 == e2 { x.amount <= y.amount } else { x.amount <= y.amount.scale_pow10(e2 - e1) }
+            let le = if e1 == e2 { x.amount <= y.amount } else { x.amount.cmp_shifted(y.amount, e2 - e1) != .Greater }
             return if le { x.fast_clone() } else { y.fast_clone() }
         },
         _ => {
@@ -167,7 +167,7 @@ pub fn Quantity.max(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
             if k1 != k2 {
                 fail .KindMismatch
             }
-            let ge = if e1 == e2 { y.amount <= x.amount } else { y.amount.scale_pow10(e2 - e1) <= x.amount }
+            let ge = if e1 == e2 { y.amount <= x.amount } else { x.amount.cmp_shifted(y.amount, e2 - e1) != .Less }
             return if ge { x.fast_clone() } else { y.fast_clone() }
         },
         _ => {
@@ -295,7 +295,7 @@ pub fn Quantity.add(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
             let amt = if e1 == e2 {
                 x.amount.add(y.amount)
             } else {
-                x.amount.add(y.amount.scale_pow10(e2 - e1))
+                x.amount.add_shifted(y.amount, e2 - e1)
             }
             return Quantity { unit: Unit.Pow10 { kind: k1, exp: e1 }, amount: amt }
         },
@@ -350,7 +350,7 @@ pub fn Quantity.sub(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
             let amt = if e1 == e2 {
                 x.amount.sub(y.amount)
             } else {
-                x.amount.sub(y.amount.scale_pow10(e2 - e1))
+                x.amount.sub_shifted(y.amount, e2 - e1)
             }
             return Quantity { unit: Unit.Pow10 { kind: k1, exp: e1 }, amount: amt }
         },
