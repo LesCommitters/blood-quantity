@@ -150,7 +150,7 @@ pub fn Quantity.between(x: Quantity, lo: Quantity, hi: Quantity) -> bool fails {
     lo.value() <= x.value() && x.value() <= hi.value()
 }
 
-/// Exact conversion to another unit of the same kind (same-unit fast path).
+/// Exact conversion to another unit of the same kind (same-unit & base-unit fast paths).
 /// Fails with KindMismatch if kinds differ, or NonTerminating if the converted amount is not decimal.
 pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
     if q.unit == u {
@@ -158,6 +158,14 @@ pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
     }
     if !q.unit.same_kind(u) {
         fail .KindMismatch
+    }
+    // Fast path: target is base unit (factor == 1) and source factor is an integer (den == 1),
+    // e.g. km -> m, h -> s, min -> s: Decimal * integer is always Decimal (skips Rat.div & strip25).
+    if u.factor.num.is_one() && u.factor.den.is_one() && q.unit.factor.den.is_one() {
+        return Quantity {
+            unit: u.fast_clone(),
+            amount: Decimal { val: q.amount.val.mul(q.unit.factor) },
+        }
     }
     Quantity.of_value(u.fast_clone(), q.value())?
 }
