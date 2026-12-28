@@ -77,8 +77,28 @@ pub fn Rat.inv(r: Rat) -> Rat fails { Undefined } {
 }
 
 pub fn Rat.add(a: Rat, b: Rat) -> Rat {
-    let n = a.num.mul(b.den).add(b.num.mul(a.den))
-    let d = a.den.mul(b.den)
+    if a.num.is_zero() {
+        return b.clone()
+    }
+    if b.num.is_zero() {
+        return a.clone()
+    }
+    if a.den.is_one() && b.den.is_one() {
+        return Rat { num: a.num.add(b.num), den: BigInt.one() }
+    }
+    if a.den == b.den {
+        return Rat.new(a.num.add(b.num), a.den.clone()) ?? Rat.zero()
+    }
+    let g = a.den.gcd(b.den)
+    if g.is_one() {
+        let n = a.num.mul(b.den).add(b.num.mul(a.den))
+        let d = a.den.mul(b.den)
+        return Rat { num: n, den: d }
+    }
+    let ad = a.den.div(g) ?? a.den.clone()
+    let bd = b.den.div(g) ?? b.den.clone()
+    let n = a.num.mul(bd).add(b.num.mul(ad))
+    let d = ad.mul(b.den)
     Rat.new(move n, move d) ?? Rat.zero()
 }
 
@@ -87,18 +107,30 @@ pub fn Rat.sub(a: Rat, b: Rat) -> Rat {
 }
 
 pub fn Rat.mul(a: Rat, b: Rat) -> Rat {
-    let n = a.num.mul(b.num)
-    let d = a.den.mul(b.den)
-    Rat.new(move n, move d) ?? Rat.zero()
+    if a.num.is_zero() || b.num.is_zero() {
+        return Rat.zero()
+    }
+    if a.den.is_one() && b.den.is_one() {
+        return Rat { num: a.num.mul(b.num), den: BigInt.one() }
+    }
+    let g1 = a.num.gcd(b.den)
+    let g2 = b.num.gcd(a.den)
+    let an = if g1.is_one() { a.num.clone() } else { a.num.div(g1) ?? a.num.clone() }
+    let bd = if g1.is_one() { b.den.clone() } else { b.den.div(g1) ?? b.den.clone() }
+    let bn = if g2.is_one() { b.num.clone() } else { b.num.div(g2) ?? b.num.clone() }
+    let ad = if g2.is_one() { a.den.clone() } else { a.den.div(g2) ?? a.den.clone() }
+    Rat { num: an.mul(bn), den: ad.mul(bd) }
 }
 
 pub fn Rat.div(a: Rat, b: Rat) -> Rat fails { Undefined } {
     if b.is_zero() {
         fail .DivisionByZero
     }
-    let n = a.num.mul(b.den)
-    let d = a.den.mul(b.num)
-    Rat.new(move n, move d)?
+    if a.num.is_zero() {
+        return Rat.zero()
+    }
+    let b_inv = b.inv()?
+    a.mul(b_inv)
 }
 
 pub fn Rat.pow(r: Rat, exp: i64) -> Rat fails { Undefined } {
@@ -179,18 +211,64 @@ pub fn strip_factor(p: u64, d: BigInt) -> (u64, BigInt) {
 }
 
 /// Strip factors of 2 and 5 from d: returns (twos, fives, rest).
+/// Strips whole trailing base-10^9 zero limbs in O(k) and strips factors in chunks.
 pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
-    let (twos, r1) = strip_factor(2, d)
-    let (fives, rest) = strip_factor(5, r1)
-    (twos, fives, rest)
+    if d.is_zero() {
+        return (0, 0, BigInt.zero())
+    }
+    // Strip trailing zero limbs (each is 10^9 = 2^9 * 5^9)
+    let z: u64 = 0
+    while z < d.limbs.len() && d.limbs[z] == 0 {
+        z = z + 1
+    }
+    let twos: u64 = z * 9
+    let fives: u64 = z * 9
+    let cur = if z > 0 {
+        let rest_limbs = Vec.with_capacity<u32>(d.limbs.len() - z)
+        for i in z..d.limbs.len() {
+            rest_limbs.push(d.limbs[i])
+        }
+        BigInt { neg: d.neg, limbs: rest_limbs }
+    } else {
+        d.clone()
+    }
+    // Strip chunks of 2^9 = 512, then single 2s
+    while cur.limbs.len() > 0 && cur.limbs[0] % 512 == 0 {
+        cur = cur.div_u64(512)
+        twos = twos + 9
+    }
+    while cur.limbs.len() > 0 && cur.limbs[0] % 2 == 0 {
+        cur = cur.div_u64(2)
+        twos = twos + 1
+    }
+    // Strip chunks of 5^9 = 1953125, then single 5s
+    while cur.limbs.len() > 0 && cur.limbs[0] % 1953125 == 0 {
+        cur = cur.div_u64(1953125)
+        fives = fives + 9
+    }
+    while cur.limbs.len() > 0 && cur.limbs[0] % 5 == 0 {
+        cur = cur.div_u64(5)
+        fives = fives + 1
+    }
+    (twos, fives, cur)
 }
 
 /// Decimal form of a rational when it has one: (digits, scale) where r = digits / 10^scale.
 pub fn decimal_form(r: Rat) -> Option<(BigInt, u64)> {
+    if r.den.is_one() {
+        return .Some((r.num.clone(), 0))
+    }
     let (twos, fives, rest) = strip25(r.den)
     if rest.is_one() {
         let k = if twos > fives { twos } else { fives }
-        let factor = BigInt.from_u64(2).pow(k - twos).mul(BigInt.from_u64(5).pow(k - fives))
+        if k == twos && k == fives {
+            return .Some((r.num.clone(), k))
+        }
+        let factor = if k > twos {
+            BigInt.from_u64(2).pow(k - twos)
+        } else {
+            BigInt.from_u64(5).pow(k - fives)
+        }
         .Some((r.num.mul(factor), k))
     } else {
         .None
@@ -198,7 +276,11 @@ pub fn decimal_form(r: Rat) -> Option<(BigInt, u64)> {
 }
 
 pub fn is_decimal(r: Rat) -> bool {
-    decimal_form(r).is_some()
+    if r.den.is_one() {
+        return true
+    }
+    let (_, _, rest) = strip25(r.den)
+    rest.is_one()
 }
 
 /// A rational rounded to an integer by a RoundingMode (fails with Inexact for Unnecessary on non-integers).
@@ -212,19 +294,25 @@ pub fn round_rat_checked(x: Rat, mode: RoundingMode) -> BigInt fails { Undefined
     round_rat(x, mode)
 }
 
-/// A rational rounded to an integer by a RoundingMode.
+/// A rational rounded to an integer by a RoundingMode (single div_rem, zero gcd).
 pub fn round_rat(x: Rat, mode: RoundingMode) -> BigInt {
+    if x.den.is_one() {
+        return x.num.clone()
+    }
+    let (q, r) = x.num.div_rem(x.den) ?? (BigInt.zero(), BigInt.zero())
+    if r.is_zero() {
+        return q
+    }
+    let f = if x.num.is_neg() { q.sub(BigInt.one()) } else { q.clone() }
     match mode {
-        .Floor => x.floor(),
-        .Ceil => x.ceil(),
-        .ToZero => if !x.is_neg() { x.floor() } else { x.ceil() },
-        .FromZero => if !x.is_neg() { x.ceil() } else { x.floor() },
-        .Unnecessary => x.floor(),
+        .Floor | .Unnecessary => f,
+        .Ceil => f.add(BigInt.one()),
+        .ToZero => q,
+        .FromZero => if x.num.is_neg() { f } else { f.add(BigInt.one()) },
         _ => {
-            let f = x.floor()
-            let d = x.sub(Rat.from_bigint(f.clone()))
-            let half = Rat { num: BigInt.one(), den: BigInt.from_u64(2) }
-            match d.cmp(half) {
+            let rem_above = if r.is_neg() { x.den.add(r) } else { r }
+            let twice = rem_above.add(rem_above)
+            match twice.cmp(x.den) {
                 .Less => f,
                 .Greater => f.add(BigInt.one()),
                 .Equal => {

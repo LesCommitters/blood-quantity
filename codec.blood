@@ -820,30 +820,89 @@ priv fn format_sym_pow(sym: str, p: i64) -> str {
     if p == 1 { sym.clone() } else { "${sym}^${p}" }
 }
 
+/// Zero-allocation check: does `a^i * (b_name^b_exp)^j == target`?
+priv fn kind_matches_mul_pow(a: Kind, i: i64, b_name: str, b_exp: i64, j: i64, target: Kind) -> bool {
+    let bj = b_exp * j
+    let ae = a.entries
+    let te = target.entries
+    let ai: u64 = 0
+    let ti: u64 = 0
+    let b_done = false
+    while ai < ae.len() || ti < te.len() || !b_done {
+        // Determine next smallest name among ae[ai], b_name (if !b_done), te[ti]
+        let has_a = ai < ae.len()
+        let has_t = ti < te.len()
+        let use_a = false
+        let use_b = false
+        let use_t = false
+        // Find minimum key among active sources
+        let cur_name = if has_a {
+            ae[ai].name
+        } else if !b_done {
+            b_name
+        } else {
+            te[ti].name
+        }
+        if !b_done && b_name < cur_name {
+            cur_name = b_name
+        }
+        if has_t && te[ti].name < cur_name {
+            cur_name = te[ti].name
+        }
+        let lhs_exp: i64 = 0
+        if has_a && ae[ai].name == cur_name {
+            lhs_exp = lhs_exp + ae[ai].exp * i
+            ai = ai + 1
+            use_a = true
+        }
+        if !b_done && b_name == cur_name {
+            lhs_exp = lhs_exp + bj
+            b_done = true
+            use_b = true
+        }
+        let rhs_exp: i64 = 0
+        if has_t && te[ti].name == cur_name {
+            rhs_exp = te[ti].exp
+            ti = ti + 1
+            use_t = true
+        }
+        let _ = (use_a, use_b, use_t)
+        if lhs_exp != rhs_exp {
+            return false
+        }
+    }
+    true
+}
+
 /// TW23 plainest 2-symbol composition for a non-coherent power-of-ten compound unit `target`.
 priv fn compose_compound_unit(v: Vocabulary, target: Unit) -> Option<str> {
-    // Collect canonical writing symbols (first declared per (kind, factor, kind_tag))
-    let syms: Vec<(str, Unit, u64)> = []
+    let target_p10 = power_of_ten(target.factor)?
+    // Collect canonical writing symbols (first declared per (kind, factor, kind_tag)) with precomputed p10 exponent
+    let syms: Vec<(str, Unit, u64, i64)> = []
     for idx in 0..v.jargon.len() {
         let e = v.jargon[idx]
-        if e.unit.kind.is_one() {
+        if e.unit.kind.is_one() || e.symbol.contains("·") {
             continue
         }
-        if e.symbol.contains("·") {
-            continue
-        }
-        if exact_log(10, e.unit.factor).is_none() {
+        let .Some(p10) = power_of_ten(e.unit.factor) else {
             continue
         }
         let dup = for s in syms {
-            if s.1.kind == e.unit.kind && s.1.factor == e.unit.factor && s.1.kind_tag == e.unit.kind_tag {
+            if s.3 == p10 && s.1.kind == e.unit.kind && s.1.kind_tag == e.unit.kind_tag {
                 break true
             }
         } else {
             false
         }
         if !dup {
-            syms.push((e.symbol.clone(), e.unit.clone(), idx))
+            syms.push((e.symbol.clone(), e.unit.clone(), idx, p10))
+        }
+    }
+    // Pre-filter `b` candidates: single base dimension at positive power (only ~10 entries instead of 75+)
+    let b_syms: Vec<(str, Unit, u64, i64)> = []
+    for s in syms {
+        if s.1.kind.entries.len() == 1 && s.1.kind.entries[0].exp > 0 {
+            b_syms.push(s.clone())
         }
     }
     let best_str: Option<str> = .None
@@ -857,42 +916,39 @@ priv fn compose_compound_unit(v: Vocabulary, target: Unit) -> Option<str> {
     for a in syms {
         let a_single = a.1.kind.entries.len() == 1
         let max_i: i64 = if a_single { 3 } else { 1 }
-        let a_is_base: u64 = if a_single && a.1.kind.entries[0].exp == 1 && a.1.factor == Rat.one() { 1 } else { 0 }
-        let a_nc: u64 = if a.1.factor == Rat.one() { 0 } else { 1 }
+        let a_p10 = a.3
+        let a_is_base: u64 = if a_single && a.1.kind.entries[0].exp == 1 && a_p10 == 0 { 1 } else { 0 }
+        let a_nc: u64 = if a_p10 == 0 { 0 } else { 1 }
         let i: i64 = 1
         while i <= max_i {
-            let ak = a.1.kind.zpow(i)
-            let af = a.1.factor.pow(i) ?? Rat.one()
-            for b in syms {
-                if b.1.kind.entries.len() != 1 || b.1.kind.entries[0].exp <= 0 {
+            let a_p10_i = a_p10 * i
+            for b in b_syms {
+                let b_p10 = b.3
+                let b_name = b.1.kind.entries[0].name
+                let b_exp = b.1.kind.entries[0].exp
+                if a.0 == b.0 {
                     continue
                 }
-                let b_is_base: u64 = if b.1.kind.entries[0].exp == 1 && b.1.factor == Rat.one() { 1 } else { 0 }
-                let b_nc: u64 = if b.1.factor == Rat.one() { 0 } else { 1 }
+                if a_single && a.1.kind.entries[0].exp > 0 && b_name == a.1.kind.entries[0].name {
+                    continue
+                }
+                let b_is_base: u64 = if b_exp == 1 && b_p10 == 0 { 1 } else { 0 }
+                let b_nc: u64 = if b_p10 == 0 { 0 } else { 1 }
                 let j_list: [i64; 6] = [-1, -2, -3, 1, 2, 3]
                 for j in j_list {
-                    if j < 0 && b.1.factor != Rat.one() && (j < -1 || b.1.kind.entries[0].exp == 1) {
-                        // Power-of-ten prefixed base unit never in denominator (e.g. mm^-2); allow L (m^3) at j = -1
+                    // O(1) integer exponent check eliminates 99.5% of pairs with ZERO allocations
+                    if a_p10_i + b_p10 * j != target_p10 {
                         continue
                     }
-                    if a.0 == b.0 {
+                    if j < 0 && b_p10 != 0 && (j < -1 || b_exp == 1) {
                         continue
                     }
-                    // For j > 0, don't duplicate same single base dim at positive power
-                    if a_single && a.1.kind.entries[0].exp > 0 && b.1.kind.entries[0].name == a.1.kind.entries[0].name {
-                        continue
-                    }
-                    let bk = b.1.kind.zpow(j)
-                    if ak.mul(bk) != target.kind {
-                        continue
-                    }
-                    let bf = b.1.factor.pow(j) ?? Rat.one()
-                    if af.mul(bf) != target.factor {
+                    if !kind_matches_mul_pow(a.1.kind, i, b_name, b_exp, j, target.kind) {
                         continue
                     }
                     let nc = a_nc + b_nc
                     let deg = i.to_u64() + (if j < 0 { -j } else { j }).to_u64()
-                    let den_pref: u64 = if j < 0 && b.1.factor != Rat.one() { 1 } else { 0 }
+                    let den_pref: u64 = if j < 0 && b_p10 != 0 { 1 } else { 0 }
                     let base_cnt = a_is_base + b_is_base
                     let better = if best_str.is_none() {
                         true
@@ -1027,6 +1083,15 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
         }
     }
 
+    // Pre-filter `b` candidates: factor-1 single-base-dim symbols (~7 entries instead of 75+)
+    let b_cands: Vec<(str, u64)> = []
+    for b_idx in 0..v.jargon.len() {
+        let be = v.jargon[b_idx]
+        if be.unit.factor == Rat.one() && be.unit.kind.entries.len() == 1 && be.unit.kind.entries[0].exp == 1 {
+            b_cands.push((be.unit.kind.entries[0].name.clone(), b_idx))
+        }
+    }
+
     for nc in num_cands {
         let ak_base = nc.0
         let a_single = ak_base.entries.len() == 1
@@ -1035,18 +1100,15 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
         let max_i: i64 = if a_single && ak_base.entries[0].exp == 1 { 3 } else { 1 }
         let i: i64 = 1
         while i <= max_i {
-            let ak = ak_base.zpow(i)
-            for b_idx in 0..v.jargon.len() {
-                let be = v.jargon[b_idx]
-                if be.unit.factor != Rat.one() || be.unit.kind.entries.len() != 1 || be.unit.kind.entries[0].exp != 1 {
-                    continue
-                }
-                if a_single && be.unit.kind.entries[0].name == ak_base.entries[0].name && ak_base.entries[0].exp > 0 {
+            for bc in b_cands {
+                let b_name = bc.0
+                let b_idx = bc.1
+                if a_single && b_name == ak_base.entries[0].name && ak_base.entries[0].exp > 0 {
                     continue
                 }
                 let j_list: [i64; 6] = [-1, -2, -3, 1, 2, 3]
                 for j in j_list {
-                    if ak.mul(be.unit.kind.zpow(j)) != k {
+                    if !kind_matches_mul_pow(ak_base, i, b_name, 1, j, k) {
                         continue
                     }
                     let deg = i.to_u64() + (if j < 0 { -j } else { j }).to_u64()
@@ -1095,9 +1157,7 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
     resolve_base_unit(v, x.unit, compiled_tokens)?
 }
 
-priv fn encode_with(c: Codec, x: Quantity, compiled_tokens: Option<Map<Unit, str>>) -> str fails { Error } {
-    let v = c.vocabulary
-    let n = c.style
+priv fn encode_with_parts(v: Vocabulary, n: Notation, x: Quantity, compiled_tokens: Option<Map<Unit, str>>) -> str fails { Error } {
     // Enforce dimension exponent bound matching maximum_exponent
     for e in x.unit.kind.entries {
         if abs_i64_to_u64(e.exp) > n.read.maximum_exponent {
@@ -1209,6 +1269,15 @@ priv fn encode_with(c: Codec, x: Quantity, compiled_tokens: Option<Map<Unit, str
         fail Error.new("out-of-range: encoded text exceeds maximum length ${n.read.maximum_length}")
     }
     out
+}
+
+priv fn encode_with(c: Codec, x: Quantity, compiled_tokens: Option<Map<Unit, str>>) -> str fails { Error } {
+    encode_with_parts(c.vocabulary, c.style, x, compiled_tokens)?
+}
+
+/// Write a quantity as text using a borrowed vocabulary and notation (zero vocabulary clone).
+pub fn encode_in(v: Vocabulary, n: Notation, x: Quantity) -> str fails { Error } {
+    encode_with_parts(v, n, x, .None)?
 }
 
 /// Write a quantity as text using the codec.
@@ -1746,10 +1815,8 @@ priv fn collapsed_len(cps: [u32]) -> u64 {
     n
 }
 
-priv fn decode_inner(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>) -> Quantity fails { Error } {
-    let n = c.style
+priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units: Option<Map<str, Unit>>) -> Quantity fails { Error } {
     let r = n.read
-    let v = c.vocabulary
     let raw_cps = str_to_cps(text)
     if raw_cps.len() > r.maximum_length {
         let eff_len = if r.extra_space { collapsed_len(trim_cps(raw_cps.view_of()).view_of()) } else { raw_cps.len() }
@@ -1810,14 +1877,6 @@ priv fn decode_inner(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>
         }
         cs = slice_cps(cs.view_of(), 1, cs.len())
     }
-    let largest: u64 = 0
-    for e in v.jargon {
-        let fl = abs_i64_to_u64(floor_log(10, e.unit.factor) ?? 0)
-        if fl > largest {
-            largest = fl
-        }
-    }
-    let max_unit_exp = if r.maximum_exponent > largest { r.maximum_exponent } else { largest }
     // Fractions: 1/60 h, 1 1/2 h, ½ h
     if r.fractions || n.fractions {
         if read_fraction(cs.view_of()) is .Some(frac) {
@@ -1836,8 +1895,18 @@ priv fn decode_inner(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>
                     fail Error.new("unknown unit $ut_str")
                 }
                 let uexp = abs_i64_to_u64(floor_log(10, found.factor) ?? 0)
-                if uexp > max_unit_exp {
-                    fail Error.new("the unit's power of ten exceeds the maximum of $max_unit_exp")
+                if uexp > r.maximum_exponent {
+                    let largest: u64 = 0
+                    for e in v.jargon {
+                        let fl = abs_i64_to_u64(floor_log(10, e.unit.factor) ?? 0)
+                        if fl > largest {
+                            largest = fl
+                        }
+                    }
+                    let max_unit_exp = if r.maximum_exponent > largest { r.maximum_exponent } else { largest }
+                    if uexp > max_unit_exp {
+                        fail Error.new("the unit's power of ten exceeds the maximum of $max_unit_exp")
+                    }
                 }
                 found
             }
@@ -2020,6 +2089,19 @@ priv fn decode_inner(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>
     }
 }
 
+priv fn decode_inner(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>) -> Quantity fails { Error } {
+    decode_inner_parts(c.vocabulary, c.style, text, compiled_units)?
+}
+
+/// Read a quantity using a borrowed vocabulary and notation (zero vocabulary clone).
+pub fn decode_in(v: Vocabulary, n: Notation, text: str) -> Quantity fails { Error } {
+    try {
+        decode_inner_parts(v, n, text, .None)?
+    } catch {
+        Error { message } => fail Error.new("Invalid Quantity: $message in \"$text\"")
+    }
+}
+
 priv fn decode_with(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>) -> Quantity fails { Error } {
     try {
         decode_inner(c, text, compiled_units)?
@@ -2041,18 +2123,16 @@ priv fn is_unsigned_int_str(s: str) -> bool {
     true
 }
 
-priv fn try_with_reading(c: Codec, read: Reading, text: str) -> bool {
-    let relaxed = Codec { vocabulary: c.vocabulary.clone(), style: Notation { read, ..c.style.clone() } }
-    (try relaxed.decode(text)).is_ok()
+priv fn try_with_reading_in(v: Vocabulary, n: Notation, read: Reading, text: str) -> bool {
+    (try decode_inner_parts(v, Notation { read, ..n.clone() }, text, .None)).is_ok()
 }
 
-/// Read a quantity from text using the codec, returning either the Quantity or a structured
-/// quantity-spec read error code ("compound", "fractions", "unknownSymbol", "syntax", etc.).
-pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
-    if (try c.decode(text)) is .Ok(q) {
+/// Read a quantity from text using a borrowed vocabulary and notation, returning either the Quantity
+/// or a structured quantity-spec read error code (zero vocabulary clone).
+pub fn decode_classified_in(v: Vocabulary, n: Notation, text: str) -> Result<Quantity, str> {
+    if (try decode_in(v, n, text)) is .Ok(q) {
         return .Ok(q)
     }
-    let n = c.style
     let r = n.read
     let raw_cps = str_to_cps(text)
     if raw_cps.len() > r.maximum_length {
@@ -2061,49 +2141,69 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
             return .Err("range")
         }
     }
-    // Check non-ASCII Unicode digits (Arabic-Indic, Extended Arabic-Indic, Devanagari, fullwidth)
+    // Pre-scan character features once in O(len) to skip irrelevant `try_with_reading` probes
+    let has_unicode_minus = false
+    let has_lookalike = false
+    let has_plus = false
+    let has_e = false
+    let has_times = false
+    let has_slash_or_vf = false
+    let has_paren = false
+    let has_space = false
+    let has_dec = false
+    let has_zero = false
     for ch in raw_cps {
         if (ch >= 0x0660 && ch <= 0x0669) || (ch >= 0x06F0 && ch <= 0x06F9) || (ch >= 0x0966 && ch <= 0x096F) || (ch >= 0xFF10 && ch <= 0xFF19) {
             return .Err("digits")
         }
+        if ch == UNICODE_MINUS { has_unicode_minus = true }
+        else if ch == EN_DASH || ch == 0x2019 || ch == 0x00A0 || ch == 0x202F || ch == 0x2009 || ch == ' ' { has_lookalike = true }
+        else if ch == '+' { has_plus = true }
+        else if ch == 'e' || ch == 'E' { has_e = true }
+        else if ch == MULT_SIGN || ch == '*' { has_times = true }
+        else if ch == '/' || vulgar_fraction(ch).is_some() { has_slash_or_vf = true }
+        else if ch == '(' { has_paren = true }
+        else if ch == '0' { has_zero = true }
+        if is_space_c(ch) { has_space = true }
+        if ch == n.decimal { has_dec = true }
     }
-    if !r.unicode_minus && try_with_reading(c, Reading { unicode_minus: true, ..r }, text) {
+    if !r.unicode_minus && has_unicode_minus && try_with_reading_in(v, n, Reading { unicode_minus: true, ..r }, text) {
         return .Err("unicodeMinus")
     }
-    if !r.lookalikes && try_with_reading(c, Reading { lookalikes: true, ..r }, text) {
+    if !r.lookalikes && has_lookalike && try_with_reading_in(v, n, Reading { lookalikes: true, ..r }, text) {
         return .Err("lookalikes")
     }
-    if !r.extra_space && try_with_reading(c, Reading { extra_space: true, ..r }, text) {
+    if !r.extra_space && has_space && try_with_reading_in(v, n, Reading { extra_space: true, ..r }, text) {
         return .Err("extraSpace")
     }
-    if !r.attached_unit && try_with_reading(c, Reading { attached_unit: true, ..r }, text) {
+    if !r.attached_unit && try_with_reading_in(v, n, Reading { attached_unit: true, ..r }, text) {
         return .Err("attachedUnit")
     }
-    if !r.plus && try_with_reading(c, Reading { plus: true, ..r }, text) {
+    if !r.plus && has_plus && try_with_reading_in(v, n, Reading { plus: true, ..r }, text) {
         return .Err("plus")
     }
-    if !r.bare_fraction && try_with_reading(c, Reading { bare_fraction: true, ..r }, text) {
+    if !r.bare_fraction && has_dec && try_with_reading_in(v, n, Reading { bare_fraction: true, ..r }, text) {
         return .Err("bareFraction")
     }
-    if !r.trailing_point && try_with_reading(c, Reading { trailing_point: true, ..r }, text) {
+    if !r.trailing_point && has_dec && try_with_reading_in(v, n, Reading { trailing_point: true, ..r }, text) {
         return .Err("trailingPoint")
     }
-    if !r.leading_zeros && try_with_reading(c, Reading { leading_zeros: true, ..r }, text) {
+    if !r.leading_zeros && has_zero && try_with_reading_in(v, n, Reading { leading_zeros: true, ..r }, text) {
         return .Err("leadingZeros")
     }
-    if !r.ungrouped && n.group.is_some() && try_with_reading(c, Reading { ungrouped: true, ..r }, text) {
+    if !r.ungrouped && n.group.is_some() && try_with_reading_in(v, n, Reading { ungrouped: true, ..r }, text) {
         return .Err("ungrouped")
     }
-    if !r.scientific && try_with_reading(c, Reading { scientific: true, plus: true, ..r }, text) {
+    if !r.scientific && has_e && try_with_reading_in(v, n, Reading { scientific: true, plus: true, ..r }, text) {
         return .Err("scientific")
     }
-    if !r.times_ten && try_with_reading(c, Reading { times_ten: true, plus: true, extra_space: true, ..r }, text) {
+    if !r.times_ten && has_times && try_with_reading_in(v, n, Reading { times_ten: true, plus: true, extra_space: true, ..r }, text) {
         return .Err("timesTen")
     }
-    if !r.unitless && try_with_reading(c, Reading { unitless: true, ..r }, text) {
+    if !r.unitless && !has_space && try_with_reading_in(v, n, Reading { unitless: true, ..r }, text) {
         return .Err("unitless")
     }
-    if (r.excess_decimals == .Reject || r.excess_decimals == .Round) && try_with_reading(c, Reading { excess_decimals: .Keep, ..r }, text) {
+    if (r.excess_decimals == .Reject || r.excess_decimals == .Round) && (has_dec || has_e) && try_with_reading_in(v, n, Reading { excess_decimals: .Keep, ..r }, text) {
         return .Err("excessDecimals")
     }
     let trimmed = text.trim()
@@ -2112,23 +2212,24 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
     }
     // Check unitBefore before parentheses ONLY when text genuinely has a unit before amount (not "(5 m)" or "1/3 h")
     if !r.unit_before && n.position != .Before {
-        if try_with_reading(c, Reading { unit_before: true, ..r }, text) {
-            return .Err("unitBefore")
-        }
         let t_cps = str_to_cps(trimmed)
         let starts_with_unit_in_parens = t_cps.len() >= 2 && t_cps[0] == '(' && !is_ascii_digit_u32(t_cps[1]) && t_cps[1] != '-' && t_cps[1] != '+' && t_cps[1] != n.decimal && vulgar_fraction(t_cps[1]).is_none()
-        let starts_with_unit = t_cps.len() >= 1 && !is_ascii_digit_u32(t_cps[0]) && t_cps[0] != '-' && t_cps[0] != '+' && t_cps[0] != '(' && t_cps[0] != n.decimal && vulgar_fraction(t_cps[0]).is_none()
-        if (starts_with_unit_in_parens || starts_with_unit) && try_with_reading(c, Reading { unit_before: true, parentheses: true, fractions: true, ..r }, text) {
+        let starts_with_neg_unit = t_cps.len() >= 2 && (t_cps[0] == '-' || t_cps[0] == '+') && !is_ascii_digit_u32(t_cps[1]) && t_cps[1] != n.decimal && vulgar_fraction(t_cps[1]).is_none()
+        let starts_with_unit = starts_with_neg_unit || (t_cps.len() >= 1 && !is_ascii_digit_u32(t_cps[0]) && t_cps[0] != '-' && t_cps[0] != '+' && t_cps[0] != '(' && t_cps[0] != n.decimal && vulgar_fraction(t_cps[0]).is_none())
+        if starts_with_unit && try_with_reading_in(v, n, Reading { unit_before: true, ..r }, text) {
+            return .Err("unitBefore")
+        }
+        if (starts_with_unit_in_parens || starts_with_unit) && try_with_reading_in(v, n, Reading { unit_before: true, parentheses: true, fractions: true, ..r }, text) {
             return .Err("unitBefore")
         }
     }
-    if !r.parentheses && n.negative != .Parentheses && trimmed.starts_with("(") {
-        if try_with_reading(c, Reading { parentheses: true, fractions: true, unit_before: true, ..r }, text) {
+    if !r.parentheses && n.negative != .Parentheses && has_paren && trimmed.starts_with("(") {
+        if try_with_reading_in(v, n, Reading { parentheses: true, fractions: true, unit_before: true, ..r }, text) {
             return .Err("parentheses")
         }
     }
-    if !r.fractions && !n.fractions {
-        if try_with_reading(c, Reading { fractions: true, ..r }, text) {
+    if !r.fractions && !n.fractions && has_slash_or_vf {
+        if try_with_reading_in(v, n, Reading { fractions: true, ..r }, text) {
             return .Err("fractions")
         }
         // Catch improper mixed fractions (e.g. "1 5/3 m", "1 0/3 m", "10 000/3 m") when fractions are off,
@@ -2149,13 +2250,12 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
             }
         }
     }
-    if !r.compound {
-        if try_with_reading(c, Reading { compound: true, ..r }, text) {
+    if !r.compound && has_space {
+        if try_with_reading_in(v, n, Reading { compound: true, ..r }, text) {
             return .Err("compound")
         }
         // Also catch compound-shaped inputs with wrong dimensions or out-of-order units when compound is off
-        let comp_c = Codec { vocabulary: c.vocabulary.clone(), style: Notation { read: Reading { compound: true, ..r }, ..c.style.clone() } }
-        if (try comp_c.decode(text)) is .Err(ce) {
+        if (try decode_inner_parts(v, Notation { read: Reading { compound: true, ..r }, ..n.clone() }, text, .None)) is .Err(ce) {
             if ce.message.contains("compound units") {
                 return .Err("compound")
             }
@@ -2186,8 +2286,8 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
             return .Err("compound")
         }
     }
-    if !r.space_product {
-        if try_with_reading(c, Reading { space_product: true, ..r }, text) {
+    if !r.space_product && has_space {
+        if try_with_reading_in(v, n, Reading { space_product: true, ..r }, text) {
             return .Err("spaceProduct")
         }
         // Also catch "1 m s 30 min" / "1 h 30 min s" when compound is ON and space_product is OFF
@@ -2204,7 +2304,7 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
             }
         }
     }
-    if r.compound && r.space_product {
+    if r.compound && r.space_product && has_space {
         let t_words = trimmed.split(" ")
         let num_word_count: u64 = 0
         for tw in t_words {
@@ -2216,14 +2316,14 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
             return .Err("compoundOrder")
         }
     }
-    if !r.any_case && (try_with_reading(c, Reading { any_case: true, ..r }, text) || try_with_reading(c, Reading { any_case: true, space_product: true, ..r }, text)) {
+    if !r.any_case && (try_with_reading_in(v, n, Reading { any_case: true, ..r }, text) || (has_space && try_with_reading_in(v, n, Reading { any_case: true, space_product: true, ..r }, text))) {
         return .Err("anyCase")
     }
-    if try_with_reading(c, Reading { maximum_exponent: 1000000, maximum_length: 1000000, ..r }, text) {
+    if (has_e || has_times || trimmed.contains("^")) && try_with_reading_in(v, n, Reading { maximum_exponent: 1000000, maximum_length: 1000000, ..r }, text) {
         return .Err("range")
     }
     // Check bare unit with no amount (e.g. "m")
-    if c.vocabulary.parse_unit(trimmed).is_some() {
+    if v.parse_unit(trimmed).is_some() {
         return .Err("noAmount")
     }
     // Check space-grouped ambiguous fraction (e.g. "5 1/m" with fr)
@@ -2236,7 +2336,7 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
     if trimmed.contains("\u{2060}") || trimmed.contains("\u{200B}") || trimmed.starts_with("€") || trimmed.starts_with("$") {
         return .Err("unknownSymbol")
     }
-    let msg = match try c.decode(text) {
+    let msg = match try decode_in(v, n, text) {
         .Ok(q) => return .Ok(q),
         .Err(e) => e.message,
     }
@@ -2323,6 +2423,12 @@ pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
         return .Err("syntax")
     }
     .Err("syntax")
+}
+
+/// Read a quantity from text using the codec, returning either the Quantity or a structured
+/// quantity-spec read error code ("compound", "fractions", "unknownSymbol", "syntax", etc.).
+pub fn Codec.decode_classified(c: Codec, text: str) -> Result<Quantity, str> {
+    decode_classified_in(c.vocabulary, c.style, text)
 }
 
 /// Read a quantity from text using the codec.

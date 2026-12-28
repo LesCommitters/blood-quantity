@@ -327,7 +327,7 @@ priv fn eval_spec_arg(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<Spec
                 return .Ok(.Qty(quantity.Quantity.make(quantity.Decimal.make(move m, exp), move u)))
             }
             if (c.opt_str("op") ?? .None).is_some() {
-                return match eval_case(v, c) {
+                return match eval_case(v, v, c) {
                     .Value(q) => .Ok(.Qty(q)),
                     .PointVal(p) => .Ok(.Pt(p)),
                     .Reason(r) => .Err(r),
@@ -370,7 +370,7 @@ priv fn collect_args(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<Vec<q
     .Ok(out)
 }
 
-priv fn build_spec_codec(v: quantity.Vocabulary, name: str) -> Option<quantity.Codec> {
+priv fn build_spec_style(name: str) -> Option<quantity.Notation> {
     let base_n = quantity.Notation { unit: .Base }
     let en_n = quantity.Notation { unit: .Base, ..quantity.Notation.en() }
     let fr_n = quantity.Notation { unit: .Base, ..quantity.Notation.fr() }
@@ -379,11 +379,7 @@ priv fn build_spec_codec(v: quantity.Vocabulary, name: str) -> Option<quantity.C
     let si_n = quantity.Notation { unit: .Base, ..quantity.Notation.si() }
     let in_n = quantity.Notation { unit: .Base, ..quantity.Notation.india() }
 
-    if name == "metresOnly" {
-        let mv = (try quantity.Vocabulary.new([quantity.DimDef { key: "m", units: [] }])).ok()?
-        return (try quantity.Codec.new(mv, quantity.Notation { unit: .Base, fractions: true })).ok()
-    }
-    let style: Option<quantity.Notation> = match name {
+    match name {
         "plain" | "explicitPlain" => .Some(base_n),
         "anyCase" => .Some(quantity.Notation { read: quantity.Reading { any_case: true, ..quantity.Reading.lenient() }, ..base_n }),
         "en" => .Some(en_n),
@@ -539,7 +535,14 @@ priv fn build_spec_codec(v: quantity.Vocabulary, name: str) -> Option<quantity.C
         }),
         _ => .None,
     }
-    let st = style?
+}
+
+priv fn build_spec_codec(v: quantity.Vocabulary, name: str) -> Option<quantity.Codec> {
+    if name == "metresOnly" {
+        let mv = (try quantity.Vocabulary.new([quantity.DimDef { key: "m", units: [] }])).ok()?
+        return (try quantity.Codec.new(mv, quantity.Notation { unit: .Base, fractions: true })).ok()
+    }
+    let st = build_spec_style(name)?
     (try quantity.Codec.new(v.clone(), move st)).ok()
 }
 
@@ -723,7 +726,7 @@ priv fn eval_unit_arg(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<quan
             }
         },
         .Object => {
-            match eval_case(v, c) {
+            match eval_case(v, v, c) {
                 .UnitVal(u) => .Ok(u),
                 .Reason(r) => .Err(r),
                 _ => .Err("malformed"),
@@ -752,7 +755,7 @@ priv fn parse_scalar_field(c: std.json.Cursor, key: str) -> Result<quantity.Deci
     }
 }
 
-priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
+priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
     let op = (c.opt_str("op") ?? .None) ?? ""
     let write_pol = c.opt_str("write") ?? .None
     if op == "sum" {
@@ -1445,14 +1448,14 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
             return .Reason("malformed")
         }
         let codec_name = (c.opt_str("codec") ?? .None) ?? "plain"
-        let .Some(codec) = build_spec_codec(v, codec_name) else {
+        let .Some(style) = build_spec_style(codec_name) else {
             return .Reason("refused")
         }
-        let text = match try codec.encode(args[0]) {
+        let text = match try quantity.encode_in(v, style, args[0]) {
             .Ok(t) => t,
             .Err(_) => return .Reason("refused"),
         }
-        return match try codec.decode(text) {
+        return match try quantity.decode_in(v, style, text) {
             .Ok(back) => {
                 let refusable = c.bool_or("refusable", false) ?? false
                 if refusable && back != args[0] {
@@ -1551,10 +1554,9 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
                 .Err(_) => .Reason("unreadable"),
             }
         }
-        let .Some(base_codec) = build_spec_codec(v, codec_name) else {
+        let .Some(style) = build_spec_style(codec_name) else {
             return .Reason("refused")
         }
-        let style = base_codec.style
         let has_write = style.precision.is_some() || style.precision_by.len() > 0 || style.fractions
         if (c.opt_field("options") ?? .None) is .Some(opts) {
             if (opts.opt_field("write") ?? .None) is .Some(wf) {
@@ -1584,11 +1586,7 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
         if !has_write {
             return .Reason("refused")
         }
-        let codec = match try quantity.Codec.new(v.clone(), move style) {
-            .Ok(cd) => cd,
-            .Err(_) => return .Reason("malformed"),
-        }
-        return match try codec.encode(args[0]) {
+        return match try quantity.encode_in(v, style, args[0]) {
             .Ok(t) => .TextVal(t),
             .Err(e) => {
                 if e.message.starts_with("out-of-range:") {
@@ -1614,10 +1612,10 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
         let text = first.as_str() ?? ""
         let codec_name = (c.opt_str("codec") ?? .None) ?? "plain"
         // Spec read tests use SI vocabulary (without currencies)
-        let .Some(codec) = build_spec_codec(quantity.si.vocabulary(), codec_name) else {
+        let .Some(style) = build_spec_style(codec_name) else {
             return .Reason("refused")
         }
-        return match codec.decode_classified(text) {
+        return match quantity.decode_classified_in(si_v, style, text) {
             .Ok(q) => .Value(q),
             .Err(code) => .Reason(code),
         }
@@ -2290,7 +2288,7 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
         let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
         let cur = arr
         let .Some(first) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
-        let inner = eval_case(v, first)
+        let inner = eval_case(v, si_v, first)
         let vw = (c.opt_str("view") ?? .None) ?? ""
         if vw == "option" {
             return match inner {
@@ -2617,6 +2615,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         }
         let content = std.sys.Fs.read_text(path)?
         let v = quantity.si.spec_vocabulary()
+        let si_v = quantity.si.vocabulary()
         let total: u64 = 0
         let passed: u64 = 0
         let failed: u64 = 0
@@ -2627,7 +2626,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             }
             total = total + 1
             let doc = std.json.Cursor.new(std.bytes.of_str(line).view_of())
-            let got = eval_case(v, doc)
+            let got = eval_case(v, si_v, doc)
             if case_passes(got, doc) {
                 passed = passed + 1
             } else {

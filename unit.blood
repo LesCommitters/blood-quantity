@@ -84,33 +84,45 @@ impl std.Hash for Unit {
     }
 }
 
-/// Exponent s of a factor that is 10^s.
+priv fn pow10_limb_exp(v: u32) -> Option<i64> {
+    match v {
+        1 => .Some(0),
+        10 => .Some(1),
+        100 => .Some(2),
+        1000 => .Some(3),
+        10000 => .Some(4),
+        100000 => .Some(5),
+        1000000 => .Some(6),
+        10000000 => .Some(7),
+        100000000 => .Some(8),
+        _ => .None,
+    }
+}
+
+priv fn bigint_pow10_exp(n: BigInt) -> Option<i64> {
+    let len = n.limbs.len()
+    if len == 0 {
+        return .None
+    }
+    for i in 0..(len - 1) {
+        if n.limbs[i] != 0 {
+            return .None
+        }
+    }
+    let top_e = pow10_limb_exp(n.limbs[len - 1])?
+    .Some((len - 1).to_i64() * 9 + top_e)
+}
+
+/// Exponent s of a factor that is 10^s (O(limbs), zero divisions/allocations).
 pub fn power_of_ten(r: Rat) -> Option<i64> {
     if !r.is_pos() {
         return .None
     }
     if r.den.is_one() {
-        let cur = r.num.clone()
-        let e: i64 = 0
-        while !cur.is_one() {
-            if cur.abs_rem_u64(10) != 0 {
-                return .None
-            }
-            cur = cur.div_u64(10)
-            e = e + 1
-        }
-        return .Some(e)
+        return bigint_pow10_exp(r.num)
     }
     if r.num.is_one() {
-        let cur = r.den.clone()
-        let e: i64 = 0
-        while !cur.is_one() {
-            if cur.abs_rem_u64(10) != 0 {
-                return .None
-            }
-            cur = cur.div_u64(10)
-            e = e + 1
-        }
+        let e = bigint_pow10_exp(r.den)?
         return .Some(-e)
     }
     .None
