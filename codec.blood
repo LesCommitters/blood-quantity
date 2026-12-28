@@ -409,8 +409,90 @@ priv fn group_digits(g: u32, grouping: Grouping, digits: str) -> Vec<u32> {
     out
 }
 
+priv const DIGITS2: [u8; 200] = b"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+priv fn u64_to_digits_buf(v: u64) -> Vec<u8> {
+    if v == 0 {
+        return ['0']
+    }
+    let rev = Vec.with_capacity<u8>(20)
+    let cur = v
+    while cur >= 100 {
+        let pair = (cur % 100) * 2
+        cur = cur / 100
+        rev.push(DIGITS2[pair + 1])
+        rev.push(DIGITS2[pair])
+    }
+    if cur >= 10 {
+        let pair = cur * 2
+        rev.push(DIGITS2[pair + 1])
+        rev.push(DIGITS2[pair])
+    } else {
+        let zero: u8 = '0'
+        rev.push(zero + cur.to_u8())
+    }
+    let out = Vec.with_capacity<u8>(rev.len())
+    let i = rev.len()
+    while i > 0 {
+        i = i - 1
+        out.push(rev[i])
+    }
+    out
+}
+
 /// Format non-negative m / 10^e using decimal mark, optional group mark, and grouping style.
+/// Fast u64 + 2-digit lookup table path for small BigInts (zero BigInt pow10/div_rem/Vec<u32> allocations).
 pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e: u64) -> str {
+    if m.limbs.len() == 0 && e <= 17 {
+        let neg = m.small < 0
+        let a: u64 = (if neg { -m.small } else { m.small }).to_u64()
+        let p10: u64 = 1
+        for _ in 0..e { p10 = p10 * 10 }
+        let q = a / p10
+        let rem = a % p10
+        let int_buf = u64_to_digits_buf(q)
+        let out = std.bytes.Bytes.new()
+        if neg {
+            out.push_byte('-')
+        }
+        match grp {
+            .None => {
+                for b in int_buf { out.push_byte(b) }
+            },
+            .Some(g) => {
+                let n = int_buf.len()
+                let first_group: u64 = match grouping {
+                    .Thousands => if n % 3 == 0 { 3 } else { n % 3 },
+                    .Indian => if n <= 3 { n } else if (n - 3) % 2 == 0 { 2 } else { 1 },
+                }
+                let idx: u64 = 0
+                let next_sep = first_group
+                while idx < n {
+                    if idx == next_sep {
+                        push_codepoint(mut out, g)
+                        next_sep = match grouping {
+                            .Thousands => next_sep + 3,
+                            .Indian => if n - idx <= 3 { n } else { next_sep + 2 },
+                        }
+                    }
+                    out.push_byte(int_buf[idx])
+                    idx = idx + 1
+                }
+            },
+        }
+        if e > 0 {
+            push_codepoint(mut out, dec)
+            let frac_buf = u64_to_digits_buf(rem)
+            if frac_buf.len() < e {
+                let pad = e - frac_buf.len()
+                for _ in 0..pad {
+                    out.push_byte('0')
+                }
+            }
+            for b in frac_buf { out.push_byte(b) }
+        }
+        return out.to_str() ?? "0"
+    }
     let neg = m.is_neg()
     let a = m.abs()
     let p10 = BigInt.pow10(e)
@@ -1843,7 +1925,130 @@ priv fn collapsed_len(cps: [u32]) -> u64 {
     n
 }
 
+/// Zero-allocation ASCII fast path for standard "<sign><digits[.frac]> <unit>" decoding.
+/// Returns Some(Quantity) on hit, None to fall back to the full Unicode/compound/fraction decoder.
+priv fn try_decode_ascii_fast(v: Vocabulary, n: Notation, text: str) -> Option<Quantity> {
+    let len = text.len()
+    if len == 0 || len > n.read.maximum_length {
+        return .None
+    }
+    // Require ASCII-only, no parentheses, no '/', no 'e'/'E', no '*', no leading/trailing space
+    let dec_b: u8 = if n.decimal < 128 { n.decimal.to_u8() } else { return .None }
+    let grp_b: u8 = match n.group {
+        .Some(g) => if g < 128 { g.to_u8() } else { return .None },
+        .None => 0,
+    }
+    if n.position == .Before || n.negative == .Parentheses || n.read.any_case || n.read.compound || n.read.space_product {
+        return .None
+    }
+    if n.space.len() > 1 || (n.space.len() == 1 && n.space.byte(0) >= 128) {
+        return .None
+    }
+    let pos: u64 = 0
+    let neg = false
+    let b0 = text.byte(0)
+    if b0 == '-' {
+        neg = true
+        pos = 1
+    } else if b0 == '+' {
+        if !n.read.plus { return .None }
+        pos = 1
+    }
+    if pos >= len {
+        return .None
+    }
+    // First char must be ASCII digit (bare ".5" falls back)
+    let fch = text.byte(pos)
+    if fch < '0' || fch > '9' {
+        return .None
+    }
+    let int_start = pos
+    let mant: i64 = 0
+    let digits_total: u64 = 0
+    let frac_digits: u64 = 0
+    let in_frac = false
+    let has_grp = false
+    let zero_u8: u8 = '0'
+    while pos < len {
+        let ch = text.byte(pos)
+        if ch >= '0' && ch <= '9' {
+            digits_total = digits_total + 1
+            if digits_total > 17 {
+                return .None
+            }
+            mant = mant * 10 + (ch - zero_u8).to_i64()
+            if in_frac {
+                frac_digits = frac_digits + 1
+            }
+            pos = pos + 1
+        } else if ch == dec_b && !in_frac {
+            if has_grp {
+                // Verify grouping on complex grouped inputs via slow path
+                return .None
+            }
+            in_frac = true
+            pos = pos + 1
+        } else if grp_b != 0 && ch == grp_b && !in_frac {
+            has_grp = true
+            return .None
+        } else {
+            break
+        }
+    }
+    if in_frac && frac_digits == 0 {
+        return .None
+    }
+    if !n.read.leading_zeros && (pos - int_start) > 1 && text.byte(int_start) == '0' && (!in_frac || text.byte(int_start + 1) != dec_b) {
+        return .None
+    }
+    if n.group.is_some() && !n.read.ungrouped && (digits_total - frac_digits) > 3 {
+        return .None
+    }
+    // Check exponent chars -> fallback
+    if pos < len {
+        let next = text.byte(pos)
+        if next == 'e' || next == 'E' || next == '*' || next == '/' || next >= 128 {
+            return .None
+        }
+    }
+    // Parse space + single-symbol unit
+    let space_start = pos
+    while pos < len && text.byte(pos) == ' ' {
+        pos = pos + 1
+    }
+    let space_len = pos - space_start
+    let unit_u = if pos == len {
+        if space_len > 0 && !n.read.extra_space { return .None }
+        if !n.read.unitless { return .None }
+        Unit.one()
+    } else {
+        if space_len == 0 {
+            if n.space.len() > 0 && !n.read.attached_unit { return .None }
+        } else if space_len != n.space.len() && !n.read.extra_space {
+            return .None
+        }
+        let u_slice = text[pos..len]
+        match v.index.get_cloned(u_slice) {
+            .Some(u) => u,
+            .None => return .None,
+        }
+    }
+    // Check precision excess_decimals if codec has precision
+    if n.precision_for(unit_u.kind).is_some() {
+        return .None
+    }
+    if unit_u.kind.max_abs_exp() > n.read.maximum_exponent {
+        return .None
+    }
+    let signed_m = if neg { -mant } else { mant }
+    let amt = Decimal.make_i64(signed_m, -(frac_digits.to_i64()))
+    .Some(Quantity.make(amt, move unit_u))
+}
+
 priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units: Option<Map<str, Unit>>) -> Quantity fails { Error } {
+    if try_decode_ascii_fast(v, n, text) is .Some(q) {
+        return q
+    }
     let r = n.read
     let raw_cps = str_to_cps(text)
     if raw_cps.len() > r.maximum_length {
@@ -2472,17 +2677,19 @@ pub fn Codec.decode_as(c: Codec, k: Kind, text: str) -> Quantity fails { Error }
     }
 }
 
-/// A compiled codec: symbols and unit tokens indexed once in hash maps.
+/// A compiled codec: symbols, unit tokens, and sorted compact ladders indexed once in hash maps.
 pub struct Compiled {
     pub codec: Codec,
     pub units: Map<str, Unit>,
     pub tokens: Map<Unit, str>,
+    pub compact_ladders: Map<Kind, Vec<(Unit, str)>>,
 }
 
 pub fn Codec.compile(c: Codec) -> Compiled {
     let v = c.vocabulary
     let units = Map.new<str, Unit>()
     let tokens = Map.new<Unit, str>()
+    let compact_ladders = Map.new<Kind, Vec<(Unit, str)>>()
     for e in v.jargon {
         let key = if c.style.read.any_case { ascii_lower_str(e.symbol) } else { e.symbol.clone() }
         if !units.contains(key) {
@@ -2494,15 +2701,96 @@ pub fn Codec.compile(c: Codec) -> Compiled {
             }
         }
     }
-    Compiled { codec: c.clone(), units, tokens }
+    // Pre-build sorted power-of-ten compact ladders for untagged kinds
+    for e in v.jargon {
+        if e.unit.kind_tag.is_some() || power_of_ten(e.unit.factor).is_none() {
+            continue
+        }
+        if compact_ladders.contains(e.unit.kind) {
+            continue
+        }
+        let k = e.unit.kind.clone()
+        let ladder: Vec<(Unit, str)> = []
+        let has_base = false
+        for e2 in v.jargon {
+            if e2.unit.kind == k && e2.unit.kind_tag.is_none() && power_of_ten(e2.unit.factor).is_some() {
+                let dup = for item in ladder {
+                    if item.0.factor == e2.unit.factor { break true }
+                } else { false }
+                if !dup {
+                    if e2.unit.factor == Rat.one() { has_base = true }
+                    let tok = token_of(v, e2.unit) ?? e2.symbol.clone()
+                    ladder.push((e2.unit.clone(), tok))
+                }
+            }
+        }
+        if !has_base {
+            let bu = Unit.base(k.clone())
+            let tok = token_of(v, bu) ?? k.print()
+            ladder.push((bu, tok))
+        }
+        ladder.sort_by { (a: (Unit, str), b: (Unit, str)) -> Ordering => a.0.factor.cmp(b.0.factor) }
+        let _ = compact_ladders.insert(k, ladder)
+    }
+    Compiled { codec: c.clone(), units, tokens, compact_ladders }
 }
 
 pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
-    encode_with(c.codec, x, .Some(c.tokens.clone()))?
+    // Fast path for Compiled .Compact on untagged quantities with pre-sorted ladder and no precision
+    let n = c.codec.style
+    if n.unit is .Compact {
+        if x.unit.kind_tag.is_none() && n.precision.is_none() && n.precision_by.len() == 0 && n.read.unitless {
+            if c.compact_ladders.get_cloned(x.unit.kind) is .Some(ladder) {
+                let xv = x.value()
+                let chosen: Option<(Unit, str)> = .None
+                if xv.is_zero() {
+                    for item in ladder {
+                        if item.0.factor == Rat.one() {
+                            chosen = .Some(item.clone())
+                            break
+                        }
+                    }
+                } else {
+                    let mag = xv.abs()
+                    for item in ladder {
+                        if item.0.factor <= mag {
+                            chosen = .Some(item.clone())
+                        } else {
+                            break
+                        }
+                    }
+                    if chosen.is_none() {
+                        for item in ladder {
+                            if item.0.factor == Rat.one() {
+                                chosen = .Some(item.clone())
+                                break
+                            }
+                        }
+                    }
+                }
+                if chosen is .Some(pair) {
+                    let u = pair.0
+                    let tok = pair.1
+                    let q = xv.div(u.factor) ?? Rat.zero()
+                    if decimal_form(q) is .Some(df) {
+                        let neg = df.0.is_neg()
+                        let mag_str = write_plain(n.decimal, n.group, n.grouping, df.0.abs(), df.1)
+                        let text = if n.position == .Before { "${tok}${n.space}${mag_str}" } else { "${mag_str}${n.space}${tok}" }
+                        return if neg {
+                            if n.negative == .Parentheses { "(${text})" } else { "-${text}" }
+                        } else {
+                            text
+                        }
+                    }
+                }
+            }
+        }
+    }
+    encode_with_parts(c.codec.vocabulary, c.codec.style, x, .None)?
 }
 
 pub fn Compiled.decode(c: Compiled, text: str) -> Quantity fails { Error } {
-    decode_with(c.codec, text, .Some(c.units.clone()))?
+    decode_in(c.codec.vocabulary, c.codec.style, text)?
 }
 
 // ============================================================================

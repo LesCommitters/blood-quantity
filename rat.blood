@@ -76,12 +76,70 @@ pub fn Rat.inv(r: Rat) -> Rat fails { Undefined } {
     }
 }
 
+priv fn rat_gcd_u64(a: u64, b: u64) -> u64 {
+    if a == 0 { return b }
+    if b == 0 { return a }
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+priv const RAT_SMALL_MUL: i64 = 3000000000 // 3 * 10^9: a*b < 9*10^18 < i64.MAX
+priv const RAT_SMALL_ADD: i64 = 1000000000000000000 // 10^18
+
 pub fn Rat.add(a: Rat, b: Rat) -> Rat {
     if a.num.is_zero() {
         return b.clone()
     }
     if b.num.is_zero() {
         return a.clone()
+    }
+    // Zero-alloc pure i64 register fast path for small rationals
+    if a.num.limbs.len() == 0 && a.den.limbs.len() == 0 && b.num.limbs.len() == 0 && b.den.limbs.len() == 0 {
+        let an = a.num.small
+        let ad = a.den.small
+        let bn = b.num.small
+        let bd = b.den.small
+        if ad == 1 && bd == 1 {
+            let s = an + bn
+            if s > -RAT_SMALL_ADD && s < RAT_SMALL_ADD {
+                return Rat { num: BigInt.from_i64(s), den: BigInt.one() }
+            }
+        } else if ad == bd {
+            let s = an + bn
+            if s == 0 {
+                return Rat.zero()
+            }
+            if s > -RAT_SMALL_ADD && s < RAT_SMALL_ADD {
+                let sa = (if s < 0 { -s } else { s }).to_u64()
+                let g = rat_gcd_u64(sa, ad.to_u64()).to_i64()
+                return Rat { num: BigInt.from_i64(s / g), den: BigInt.from_i64(ad / g) }
+            }
+        } else {
+            let g = rat_gcd_u64(ad.to_u64(), bd.to_u64()).to_i64()
+            let ad1 = ad / g
+            let bd1 = bd / g
+            let abs_an = if an < 0 { -an } else { an }
+            let abs_bn = if bn < 0 { -bn } else { bn }
+            if abs_an < RAT_SMALL_MUL && bd1 < RAT_SMALL_MUL && abs_bn < RAT_SMALL_MUL && ad1 < RAT_SMALL_MUL && ad1 < RAT_SMALL_MUL && bd < RAT_SMALL_MUL {
+                let p1 = an * bd1
+                let p2 = bn * ad1
+                let n = p1 + p2
+                if n == 0 {
+                    return Rat.zero()
+                }
+                let d = ad1 * bd
+                if n > -RAT_SMALL_ADD && n < RAT_SMALL_ADD && d < RAT_SMALL_ADD {
+                    let g2 = if g == 1 { 1i64 } else { rat_gcd_u64((if n < 0 { -n } else { n }).to_u64(), g.to_u64()).to_i64() }
+                    return Rat { num: BigInt.from_i64(n / g2), den: BigInt.from_i64(d / g2) }
+                }
+            }
+        }
     }
     if a.den.is_one() && b.den.is_one() {
         return Rat { num: a.num.add(b.num), den: BigInt.one() }
@@ -109,6 +167,28 @@ pub fn Rat.sub(a: Rat, b: Rat) -> Rat {
 pub fn Rat.mul(a: Rat, b: Rat) -> Rat {
     if a.num.is_zero() || b.num.is_zero() {
         return Rat.zero()
+    }
+    // Zero-alloc pure i64 register fast path for small rationals
+    if a.num.limbs.len() == 0 && a.den.limbs.len() == 0 && b.num.limbs.len() == 0 && b.den.limbs.len() == 0 {
+        let an = a.num.small
+        let ad = a.den.small
+        let bn = b.num.small
+        let bd = b.den.small
+        let g1 = if bd == 1 { 1i64 } else { rat_gcd_u64((if an < 0 { -an } else { an }).to_u64(), bd.to_u64()).to_i64() }
+        let g2 = if ad == 1 { 1i64 } else { rat_gcd_u64((if bn < 0 { -bn } else { bn }).to_u64(), ad.to_u64()).to_i64() }
+        let an1 = an / g1
+        let bd1 = bd / g1
+        let bn1 = bn / g2
+        let ad1 = ad / g2
+        let abs_an1 = if an1 < 0 { -an1 } else { an1 }
+        let abs_bn1 = if bn1 < 0 { -bn1 } else { bn1 }
+        if abs_an1 < RAT_SMALL_MUL && abs_bn1 < RAT_SMALL_MUL && ad1 < RAT_SMALL_MUL && bd1 < RAT_SMALL_MUL {
+            let n = an1 * bn1
+            let d = ad1 * bd1
+            if n > -RAT_SMALL_ADD && n < RAT_SMALL_ADD && d < RAT_SMALL_ADD {
+                return Rat { num: BigInt.from_i64(n), den: BigInt.from_i64(d) }
+            }
+        }
     }
     if a.den.is_one() && b.den.is_one() {
         return Rat { num: a.num.mul(b.num), den: BigInt.one() }
@@ -173,6 +253,20 @@ impl std.Eq for Rat {
 
 impl std.Ord for Rat {
     pub fn cmp(a: Rat, b: Rat) -> Ordering {
+        if a.den == b.den {
+            return a.num.cmp(b.num)
+        }
+        if a.num.limbs.len() == 0 && a.den.limbs.len() == 0 && b.num.limbs.len() == 0 && b.den.limbs.len() == 0 {
+            let an = a.num.small
+            let ad = a.den.small
+            let bn = b.num.small
+            let bd = b.den.small
+            let abs_an = if an < 0 { -an } else { an }
+            let abs_bn = if bn < 0 { -bn } else { bn }
+            if abs_an < RAT_SMALL_MUL && bd < RAT_SMALL_MUL && abs_bn < RAT_SMALL_MUL && ad < RAT_SMALL_MUL {
+                return (an * bd).cmp(bn * ad)
+            }
+        }
         let lhs = a.num.mul(b.den)
         let rhs = b.num.mul(a.den)
         lhs.cmp(rhs)

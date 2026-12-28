@@ -17,8 +17,11 @@ pub fn Quantity.zero(move unit: Unit) -> Quantity {
     Quantity { unit, amount: Decimal.zero() }
 }
 
-/// Exact value in the kind's base unit: amount * unit.factor.
+/// Exact value in the kind's base unit: amount * unit.factor (fast path when factor == 1).
 pub fn Quantity.value(q: Quantity) -> Rat {
+    if q.unit.factor.num.is_one() && q.unit.factor.den.is_one() {
+        return q.amount.val.clone()
+    }
     q.amount.val.mul(q.unit.factor)
 }
 
@@ -34,6 +37,10 @@ pub fn Quantity.has_kind(q: Quantity, k: Kind) -> bool {
 
 /// Construct a quantity of an exact value in a unit (fails with NonTerminating if value / factor is not decimal).
 pub fn Quantity.of_value(move unit: Unit, v: Rat) -> Quantity fails { Undefined } {
+    if unit.factor.num.is_one() && unit.factor.den.is_one() {
+        let amt = Decimal.from_rat(v.clone())?
+        return Quantity { unit, amount: amt }
+    }
     let amt_rat = v.div(unit.factor)?
     let amt = Decimal.from_rat(move amt_rat)?
     Quantity { unit, amount: amt }
@@ -41,6 +48,9 @@ pub fn Quantity.of_value(move unit: Unit, v: Rat) -> Quantity fails { Undefined 
 
 /// Value equality across units (1 km == 1000 m), requiring the same kind.
 pub fn Quantity.equiv(x: Quantity, y: Quantity) -> bool {
+    if x.unit == y.unit {
+        return x.amount.val == y.amount.val
+    }
     x.unit.kind == y.unit.kind && x.value() == y.value()
 }
 
@@ -86,8 +96,11 @@ impl std.Show for Quantity {
     }
 }
 
-/// Same-kind comparison; fails with KindMismatch if kinds differ.
+/// Same-kind comparison; fails with KindMismatch if kinds differ (same-unit O(1) fast path).
 pub fn Quantity.compare_same(x: Quantity, y: Quantity) -> Ordering fails { Undefined } {
+    if x.unit == y.unit {
+        return x.amount.val.cmp(y.amount.val)
+    }
     if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
@@ -95,6 +108,9 @@ pub fn Quantity.compare_same(x: Quantity, y: Quantity) -> Ordering fails { Undef
 }
 
 pub fn Quantity.min(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    if x.unit == y.unit {
+        return if x.amount.val <= y.amount.val { x.clone() } else { y.clone() }
+    }
     if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
@@ -102,6 +118,9 @@ pub fn Quantity.min(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
 }
 
 pub fn Quantity.max(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    if x.unit == y.unit {
+        return if y.amount.val <= x.amount.val { x.clone() } else { y.clone() }
+    }
     if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
@@ -126,9 +145,12 @@ pub fn Quantity.between(x: Quantity, lo: Quantity, hi: Quantity) -> bool fails {
     lo.value() <= x.value() && x.value() <= hi.value()
 }
 
-/// Exact conversion to another unit of the same kind.
+/// Exact conversion to another unit of the same kind (same-unit fast path).
 /// Fails with KindMismatch if kinds differ, or NonTerminating if the converted amount is not decimal.
 pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
+    if q.unit == u {
+        return q.clone()
+    }
     if !q.unit.same_kind(u) {
         fail .KindMismatch
     }
@@ -151,10 +173,22 @@ pub fn Quantity.convert_rounded(q: Quantity, u: Unit, scale: u64, mode: Rounding
 /// - else second if first converts into it exactly,
 /// - else a unit whose factor is gcd_factor(x.factor, y.factor).
 pub fn common_unit(x: Unit, y: Unit) -> Unit fails { Undefined } {
+    if x == y {
+        return x.clone()
+    }
     if !x.same_kind(y) {
         fail .KindMismatch
     }
     let tag = x.join_kind_tag(y)
+    if x.factor == y.factor {
+        return Unit { kind: x.kind.clone(), factor: x.factor.clone(), kind_tag: tag }
+    }
+    if x.factor.num.is_one() && x.factor.den.is_one() && is_decimal(y.factor) {
+        return Unit { kind: x.kind.clone(), factor: x.factor.clone(), kind_tag: tag }
+    }
+    if y.factor.num.is_one() && y.factor.den.is_one() && is_decimal(x.factor) {
+        return Unit { kind: y.kind.clone(), factor: y.factor.clone(), kind_tag: tag }
+    }
     let y_over_x = y.factor.div(x.factor)?
     if is_decimal(y_over_x) {
         return Unit { kind: x.kind.clone(), factor: x.factor.clone(), kind_tag: tag }
@@ -166,8 +200,11 @@ pub fn common_unit(x: Unit, y: Unit) -> Unit fails { Undefined } {
     Unit { kind: x.kind.clone(), factor: gcd_factor(x.factor, y.factor), kind_tag: tag }
 }
 
-/// Exact sum in the common unit.
+/// Exact sum in the common unit (zero-overhead same-unit fast path).
 pub fn Quantity.add(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    if x.unit == y.unit {
+        return Quantity { unit: x.unit.clone(), amount: Decimal { val: x.amount.val.add(y.amount.val) } }
+    }
     let c = common_unit(x.unit, y.unit)?
     Quantity.of_value(move c, x.value().add(y.value()))?
 }
@@ -177,8 +214,11 @@ pub fn Quantity.neg(x: Quantity) -> Quantity {
     Quantity { unit: x.unit.clone(), amount: x.amount.neg() }
 }
 
-/// Exact difference in the common unit.
+/// Exact difference in the common unit (zero-overhead same-unit fast path).
 pub fn Quantity.sub(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    if x.unit == y.unit {
+        return Quantity { unit: x.unit.clone(), amount: Decimal { val: x.amount.val.sub(y.amount.val) } }
+    }
     let c = common_unit(x.unit, y.unit)?
     Quantity.of_value(move c, x.value().sub(y.value()))?
 }
