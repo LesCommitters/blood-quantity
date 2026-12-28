@@ -768,3 +768,84 @@ pub fn AdaptiveSeries.sum(s: AdaptiveSeries) -> Quantity fails { Undefined } {
     }
     result
 }
+
+/// Multi-core parallel exact sum over `AdaptiveSeries` blocks using `std.tasks.par_map`.
+/// Homogeneous dense lanes are summed in parallel across 16 chunks; sparse escaped outliers are folded exactly.
+pub fn AdaptiveSeries.sum_par(s: AdaptiveSeries) -> Quantity needs { std.tasks.Tasks } fails { Undefined } {
+    let nb = s.blocks.len()
+    if nb < 1024 {
+        return s.sum()?
+    }
+    let num_chunks: u64 = 16
+    let chunk_size = (nb + num_chunks - 1) / num_chunks
+    let ranges = Vec.with_capacity<(u64, u64)>(num_chunks)
+    let start: u64 = 0
+    while start < nb {
+        let end = if start + chunk_size < nb { start + chunk_size } else { nb }
+        ranges.push((start, end))
+        start = end
+    }
+    let partials = std.tasks.par_map(ranges.view_of(), |rng| {
+        let acc = BigInt.zero()
+        let fast: i64 = 0
+        let used_big = false
+        let safe_limit: i64 = 4000000000000000000
+        for bi in rng.0..rng.1 {
+            let blk = s.blocks[bi]
+            let n = blk.len
+            if blk.max_abs <= 140000000000000000u64 {
+                let a0: i64 = 0
+                let a1: i64 = 0
+                let a2: i64 = 0
+                let a3: i64 = 0
+                let i: u64 = 0
+                let limit = n & (std.u64.MAX ^ 3u64)
+                while i < limit {
+                    a0 = a0 + blk.lanes[i]
+                    a1 = a1 + blk.lanes[i + 1]
+                    a2 = a2 + blk.lanes[i + 2]
+                    a3 = a3 + blk.lanes[i + 3]
+                    i = i + 4
+                }
+                let bsum = (a0 + a1) + (a2 + a3)
+                while i < n {
+                    bsum = bsum + blk.lanes[i]
+                    i = i + 1
+                }
+                if !used_big && bsum > -safe_limit && bsum < safe_limit && fast > -safe_limit && fast < safe_limit {
+                    fast = fast + bsum
+                } else {
+                    if !used_big {
+                        acc = BigInt.from_i64(fast)
+                        fast = 0
+                        used_big = true
+                    }
+                    acc = acc.add(BigInt.from_i64(bsum))
+                }
+            } else {
+                if !used_big {
+                    acc = BigInt.from_i64(fast)
+                    fast = 0
+                    used_big = true
+                }
+                for i in 0..n {
+                    acc = acc.add(BigInt.from_i64(blk.lanes[i]))
+                }
+            }
+        }
+        if used_big { acc } else { BigInt.from_i64(fast) }
+    })
+    let dense_total = BigInt.zero()
+    for p in partials {
+        dense_total = dense_total.add(p)
+    }
+    let result = Quantity { unit: s.unit.fast_clone(), amount: Decimal.make(move dense_total, s.scale) }
+    for bi in 0..nb {
+        if s.blocks[bi].escape_mask != 0 {
+            for e in s.blocks[bi].escapes {
+                result.add_assign(e.val)?
+            }
+        }
+    }
+    result
+}

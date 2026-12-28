@@ -119,4 +119,15 @@ test "adaptive block64 series homogeneous and sparse mixed-unit/scale/bigint out
     let total = s.sum()?
     // 100 + 0.3048 + 0.0002 + 10^20 = 100000000000000000100.305 m
     assert total.amount.to_str() == "100000000000000000100.305"
+
+    // Large parallel AdaptiveSeries.sum_par across >1024 blocks (70,000 items + 1 mixed-unit outlier)
+    let big = AdaptiveSeries.new(m.clone(), -2)
+    for _ in 0..70000 {
+        big.push_mantissa(100) // 1.00 m each -> 70,000 m
+    }
+    big.push(Quantity.make(Decimal.from_i64(1), Unit { kind: Kind.base("m"), factor: Rat.from_i64_pair(3048, 10000)? }))
+    provide { std.tasks.PoolTasks } {
+        let ptot = big.sum_par()?
+        assert ptot.amount.to_str() == "70000.3048"
+    }
 }
