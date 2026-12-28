@@ -213,10 +213,26 @@ pub fn common_unit(x: Unit, y: Unit) -> Unit fails { Undefined } {
     Unit { kind: x.kind.clone(), factor: gcd_factor(x.factor, y.factor), kind_tag: tag }
 }
 
-/// Exact sum in the common unit (zero-overhead same-unit fast path).
+/// Exact sum in the common unit (zero-overhead same-unit and decimal-to-base fast paths).
 pub fn Quantity.add(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
     if x.unit == y.unit {
         return Quantity { unit: x.unit.fast_clone(), amount: Decimal { val: x.amount.val.add(y.amount.val) } }
+    }
+    if x.unit.kind == y.unit.kind && x.unit.kind_tag.is_none() && y.unit.kind_tag.is_none() {
+        // Fast path: y is base unit (factor == 1) and x.factor is small decimal integer (e.g. km + m)
+        if y.unit.factor.num.is_one() && y.unit.factor.den.is_one() &&
+            x.unit.factor.den.is_one() && x.unit.factor.num.limbs.len() == 0 {
+            let f = x.unit.factor.num.small
+            if f == 1000 || f == 100 || f == 10 || f == 1000000 {
+                let y_in_x = y.amount.val.div(x.unit.factor)?
+                return Quantity { unit: x.unit.fast_clone(), amount: Decimal { val: x.amount.val.add(y_in_x) } }
+            }
+        }
+        // Fast path: x is base unit (factor == 1) and y.factor is small integer (e.g. m + km, s + h)
+        if x.unit.factor.num.is_one() && x.unit.factor.den.is_one() && y.unit.factor.den.is_one() {
+            let y_in_x = y.amount.val.mul(y.unit.factor)
+            return Quantity { unit: x.unit.fast_clone(), amount: Decimal { val: x.amount.val.add(y_in_x) } }
+        }
     }
     let c = common_unit(x.unit, y.unit)?
     Quantity.of_value(move c, x.value().add(y.value()))?
