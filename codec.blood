@@ -3039,11 +3039,25 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
                 let bslot = compiled_sym_slot(kind)
                 if c.base_kind_keys[bslot] == kind {
                     let tok = c.base_kind_toks[bslot]
+                    if x.amount is .Small { m, exp } {
+                        if exp <= 0 && exp >= -17 {
+                            let out = std.bytes.Bytes.with_capacity(32)
+                            format_small_into_buf(n, m, exp, tok, mut out)
+                            return out.to_str() ?? ""
+                        }
+                    }
                     return format_quantity_single_buf(n, x.amount.form(), tok)
                 }
             }
         }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
+            if x.amount is .Small { m, exp } {
+                if exp <= 0 && exp >= -17 {
+                    let out = std.bytes.Bytes.with_capacity(32)
+                    format_small_into_buf(n, m, exp, tok, mut out)
+                    return out.to_str() ?? ""
+                }
+            }
             return format_quantity_single_buf(n, x.amount.form(), tok)
         }
     }
