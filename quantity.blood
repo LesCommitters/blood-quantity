@@ -54,10 +54,23 @@ pub fn Quantity.of_value(move unit: Unit, v: Rat) -> Quantity fails { Undefined 
 
 /// Value equality across units (1 km == 1000 m), requiring the same kind.
 pub fn Quantity.equiv(x: Quantity, y: Quantity) -> bool {
-    if x.unit == y.unit {
-        return x.amount == y.amount
+    match (x.unit, y.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if k1 != k2 {
+                return false
+            }
+            if e1 == e2 {
+                return x.amount == y.amount
+            }
+            return x.amount == y.amount.scale_pow10(e2 - e1)
+        },
+        _ => {
+            if x.unit == y.unit {
+                return x.amount == y.amount
+            }
+            x.unit.kind() == y.unit.kind() && x.value() == y.value()
+        },
     }
-    x.unit.kind() == y.unit.kind() && x.value() == y.value()
 }
 
 impl std.Eq for Quantity {
@@ -102,35 +115,71 @@ impl std.Show for Quantity {
     }
 }
 
-/// Same-kind comparison; fails with KindMismatch if kinds differ (same-unit O(1) fast path).
+/// Same-kind comparison; fails with KindMismatch if kinds differ (zero-Rat Pow10 & same-unit fast paths).
 pub fn Quantity.compare_same(x: Quantity, y: Quantity) -> Ordering fails { Undefined } {
-    if x.unit == y.unit {
-        return x.amount.cmp(y.amount)
+    match (x.unit, y.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            return if e1 == e2 {
+                x.amount.cmp(y.amount)
+            } else {
+                x.amount.cmp(y.amount.scale_pow10(e2 - e1))
+            }
+        },
+        _ => {
+            if x.unit == y.unit {
+                return x.amount.cmp(y.amount)
+            }
+            if !x.unit.same_kind(y.unit) {
+                fail .KindMismatch
+            }
+            x.value().cmp(y.value())
+        },
     }
-    if !x.unit.same_kind(y.unit) {
-        fail .KindMismatch
-    }
-    x.value().cmp(y.value())
 }
 
 pub fn Quantity.min(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
-    if x.unit == y.unit {
-        return if x.amount <= y.amount { x.fast_clone() } else { y.fast_clone() }
+    match (x.unit, y.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            let le = if e1 == e2 { x.amount <= y.amount } else { x.amount <= y.amount.scale_pow10(e2 - e1) }
+            return if le { x.fast_clone() } else { y.fast_clone() }
+        },
+        _ => {
+            if x.unit == y.unit {
+                return if x.amount <= y.amount { x.fast_clone() } else { y.fast_clone() }
+            }
+            if !x.unit.same_kind(y.unit) {
+                fail .KindMismatch
+            }
+            if x.value() <= y.value() { x.fast_clone() } else { y.fast_clone() }
+        },
     }
-    if !x.unit.same_kind(y.unit) {
-        fail .KindMismatch
-    }
-    if x.value() <= y.value() { x.fast_clone() } else { y.fast_clone() }
 }
 
 pub fn Quantity.max(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
-    if x.unit == y.unit {
-        return if y.amount <= x.amount { x.fast_clone() } else { y.fast_clone() }
+    match (x.unit, y.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            let ge = if e1 == e2 { y.amount <= x.amount } else { y.amount.scale_pow10(e2 - e1) <= x.amount }
+            return if ge { x.fast_clone() } else { y.fast_clone() }
+        },
+        _ => {
+            if x.unit == y.unit {
+                return if y.amount <= x.amount { x.fast_clone() } else { y.fast_clone() }
+            }
+            if !x.unit.same_kind(y.unit) {
+                fail .KindMismatch
+            }
+            if y.value() <= x.value() { x.fast_clone() } else { y.fast_clone() }
+        },
     }
-    if !x.unit.same_kind(y.unit) {
-        fail .KindMismatch
-    }
-    if y.value() <= x.value() { x.fast_clone() } else { y.fast_clone() }
 }
 
 pub fn Quantity.clamp(x: Quantity, lo: Quantity, hi: Quantity) -> Quantity fails { Undefined } {

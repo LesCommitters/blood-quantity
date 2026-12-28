@@ -2886,22 +2886,119 @@ priv fn format_quantity_single_buf(n: Notation, df: (BigInt, u64), tok: str) -> 
     out.to_str() ?? ""
 }
 
+/// Zero-BigInt fast formatter for `Decimal.Small { m, exp }` with `exp in -17..=0`.
+priv fn format_small_into_buf(n: Notation, m: i64, exp: i64, tok: str, mut out: std.bytes.Bytes) {
+    let neg = m < 0
+    if neg {
+        if n.negative == .Parentheses {
+            out.push_byte('(')
+        } else {
+            out.push_byte('-')
+        }
+    }
+    let a: u64 = (if neg { -m } else { m }).to_u64()
+    let e: u64 = if exp < 0 { (-exp).to_u64() } else { 0 }
+    if a == 0 {
+        e = 0
+    } else {
+        while e >= 2 && a % 100 == 0 {
+            a = a / 100
+            e = e - 2
+        }
+        if e > 0 && a % 10 == 0 {
+            a = a / 10
+            e = e - 1
+        }
+    }
+    if n.position == .Before {
+        out.push_str(tok)
+        out.push_str(n.space)
+    }
+    let q: u64 = if e == 0 { a } else if e == 2 && a < 4294967296u64 { (a * 1374389535u64) >> 37 } else { a / codec_pow10_u64(e) }
+    let rem: u64 = if e == 0 { 0 } else if e == 2 && a < 4294967296u64 { a - q * 100 } else { a - q * codec_pow10_u64(e) }
+    let (int_buf, int_start) = u64_to_stack_buf(q)
+    let ilen = 24 - int_start
+    if q < 1000 || n.group.is_none() {
+        for i in int_start..24 { out.push_byte(int_buf[i]) }
+    } else if n.group is .Some(g) {
+        let first_group: u64 = match n.grouping {
+            .Thousands => if ilen % 3 == 0 { 3 } else { ilen % 3 },
+            .Indian => if ilen <= 3 { ilen } else if (ilen - 3) % 2 == 0 { 2 } else { 1 },
+        }
+        let idx: u64 = 0
+        let next_sep = first_group
+        while idx < ilen {
+            if idx == next_sep {
+                push_codepoint(mut out, g)
+                next_sep = match n.grouping {
+                    .Thousands => next_sep + 3,
+                    .Indian => if ilen - idx <= 3 { ilen } else { next_sep + 2 },
+                }
+            }
+            out.push_byte(int_buf[int_start + idx])
+            idx = idx + 1
+        }
+    }
+    if e > 0 {
+        if n.decimal < 128 {
+            out.push_byte(n.decimal.to_u8())
+        } else {
+            push_codepoint(mut out, n.decimal)
+        }
+        if e == 2 {
+            let d1 = rem / 10
+            let d2 = rem - d1 * 10
+            out.push_byte(('0' + d1).to_u8())
+            out.push_byte(('0' + d2).to_u8())
+        } else {
+            let (frac_buf, frac_start) = u64_to_stack_buf(rem)
+            let flen = 24 - frac_start
+            if flen < e {
+                let pad = e - flen
+                for _ in 0..pad {
+                    out.push_byte('0')
+                }
+            }
+            for i in frac_start..24 { out.push_byte(frac_buf[i]) }
+        }
+    }
+    if n.position != .Before {
+        out.push_str(n.space)
+        out.push_str(tok)
+    }
+    if neg && n.negative == .Parentheses {
+        out.push_byte(')')
+    }
+}
+
 /// Zero-allocation encode into a caller-reused `Bytes` buffer for `.AsIs` fast path (falls back to `Compiled.encode`).
 pub fn Compiled.encode_into(c: Compiled, x: Quantity, mut out: std.bytes.Bytes) fails { Error } {
     let n = c.codec.style
     if n.unit is .AsIs && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
-        // Ultra-fast direct-mapped lookup for base packed SI units (zero HashMap, zero Rat!)
+        // Ultra-fast direct-mapped lookup for base packed SI units (zero HashMap, zero Rat, zero BigInt!)
         if x.unit is .Pow10 { kind, exp: 0 } {
             if kind != 0 {
                 let bslot = compiled_sym_slot(kind)
                 if c.base_kind_keys[bslot] == kind {
                     let tok = c.base_kind_toks[bslot]
+                    if x.amount is .Small { m, exp } {
+                        if exp <= 0 && exp >= -17 {
+                            format_small_into_buf(n, m, exp, tok, mut out)
+                            return
+                        }
+                    }
                     format_quantity_into_buf(n, x.amount.form(), tok, mut out)
                     return
                 }
             }
         }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
+            if x.amount is .Small { m, exp } {
+                if exp <= 0 && exp >= -17 {
+                    format_small_into_buf(n, m, exp, tok, mut out)
+                    return
+                }
+            }
             format_quantity_into_buf(n, x.amount.form(), tok, mut out)
             return
         }
