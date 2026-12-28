@@ -514,7 +514,7 @@ pub fn QuantitySeries.sum_par(s: QuantitySeries) -> Quantity needs { std.tasks.T
     if n < 65536 || (s.max_abs > 0 && s.max_abs > (std.i64.MAX.to_u64() / n)) {
         return s.sum()
     }
-    let num_chunks: u64 = 12
+    let num_chunks: u64 = 16
     let chunk_size = (n + num_chunks - 1) / num_chunks
     let ranges = Vec.with_capacity<(u64, u64)>(num_chunks)
     let start: u64 = 0
@@ -558,7 +558,7 @@ pub fn CompactSeries.sum_par(s: CompactSeries) -> Quantity needs { std.tasks.Tas
     if n < 65536 {
         return s.sum()
     }
-    let num_chunks: u64 = 12
+    let num_chunks: u64 = 16
     let chunk_size = (n + num_chunks - 1) / num_chunks
     let ranges = Vec.with_capacity<(u64, u64)>(num_chunks)
     let start: u64 = 0
