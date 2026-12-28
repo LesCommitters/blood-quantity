@@ -65,7 +65,7 @@ pub fn QuantitySeries.push(mut s: QuantitySeries, q: quantity.Quantity) fails { 
         if !q.unit.same_kind(s.unit) {
             fail .KindMismatch
         }
-        q.value().div(s.unit.factor)?
+        q.value().div(s.unit.factor())?
     }
     let scaled = if s.scale == 0 {
         amt
@@ -356,7 +356,7 @@ pub fn QuantitySeries.convert(s: QuantitySeries, target: quantity.Unit, target_s
     if !s.unit.same_kind(target) {
         fail .KindMismatch
     }
-    let factor = s.unit.factor.div(target.factor)?.mul(quantity.Rat.pow10(s.scale - target_scale))
+    let factor = s.unit.factor().div(target.factor())?.mul(quantity.Rat.pow10(s.scale - target_scale))
     let n = s.mantissas.len()
     let out = Vec.with_capacity<i64>(n)
     // Fast integer-factor path (e.g. km -> m, m -> mm, EUR -> cents)

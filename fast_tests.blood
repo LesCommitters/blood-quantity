@@ -3,7 +3,7 @@ namespace quantity.packed
 test "fast quantity same-unit and mixed-unit ops" {
     let reg = UnitRegistry.new()
     let m_id = reg.register("m", quantity.Unit.base(quantity.Kind.base("m")))
-    let km_id = reg.register("km", quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64(1000) })
+    let km_id = reg.register("km", quantity.Unit.make(quantity.Kind.base("m"), quantity.Rat.from_i64(1000)))
     let s_id = reg.register("s", quantity.Unit.base(quantity.Kind.base("s")))
 
     let a = FastQuantity.make(12550, -2, m_id) // 125.50 m
@@ -75,12 +75,12 @@ test "tiny quantity 8-byte bit-packed zero-unpack ops" {
 test "fast quantity 2-5 coprime-to-10 non-decimal unit conversion and add" {
     let reg = UnitRegistry.new()
     let s_id = reg.register("s", quantity.Unit.base(quantity.Kind.base("s")))
-    let min_id = reg.register("min", quantity.Unit { kind: quantity.Kind.base("s"), factor: quantity.Rat.from_i64(60) })
-    let h_id = reg.register("h", quantity.Unit { kind: quantity.Kind.base("s"), factor: quantity.Rat.from_i64(3600) })
+    let min_id = reg.register("min", quantity.Unit.make(quantity.Kind.base("s"), quantity.Rat.from_i64(60)))
+    let h_id = reg.register("h", quantity.Unit.make(quantity.Kind.base("s"), quantity.Rat.from_i64(3600)))
     let m_id = reg.register("m", quantity.Unit.base(quantity.Kind.base("m")))
-    let ft_id = reg.register("ft", quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64_pair(3048, 10000)? })
+    let ft_id = reg.register("ft", quantity.Unit.make(quantity.Kind.base("m"), quantity.Rat.from_i64_pair(3048, 10000)?))
     let k_id = reg.register("K", quantity.Unit.base(quantity.Kind.base("K")))
-    let degf_id = reg.register("degF", quantity.Unit { kind: quantity.Kind.base("K"), factor: quantity.Rat.from_i64_pair(5, 9)? })
+    let degf_id = reg.register("degF", quantity.Unit.make(quantity.Kind.base("K"), quantity.Rat.from_i64_pair(5, 9)?))
 
     // 2 h -> 7200 s
     let two_h = FastQuantity.make(2, 0, h_id)

@@ -101,7 +101,7 @@ pub fn Quantity.decompose(x: Quantity, units: [Unit]) -> Vec<Quantity> fails { U
         }
     }
     for i in 0..(units.len() - 1) {
-        if !(units[i + 1].factor < units[i].factor) {
+        if !(units[i + 1].factor() < units[i].factor()) {
             fail .OutOfDomain
         }
     }
@@ -109,10 +109,10 @@ pub fn Quantity.decompose(x: Quantity, units: [Unit]) -> Vec<Quantity> fails { U
     let rem = x.clone()
     for i in 0..(units.len() - 1) {
         let u = units[i].clone()
-        let n = round_rat(rem.value().div(u.factor)?, .ToZero)
+        let n = round_rat(rem.value().div(u.factor())?, .ToZero)
         let part = Quantity.make(Decimal.from_bigint(n.clone()), u.clone())
         let c = common_unit(rem.unit, u)?
-        let next_val = rem.value().sub(Rat.from_bigint(move n).mul(u.factor))
+        let next_val = rem.value().sub(Rat.from_bigint(move n).mul(u.factor()))
         rem = Quantity.of_value(move c, next_val)?
         out.push(move part)
     }
@@ -327,7 +327,7 @@ pub fn sum_by_kind(xs: [Quantity]) -> Vec<Quantity> {
     let totals: Vec<Quantity> = []
     for x in xs {
         let found = for i in 0..totals.len() {
-            if totals[i].unit.kind == x.unit.kind {
+            if totals[i].unit.kind() == x.unit.kind() {
                 totals[i] = totals[i].add(x) ?? totals[i].clone()
                 break true
             }

@@ -1,77 +1,178 @@
 namespace quantity
 
-/// A unit: a kind and an exact positive rational factor of the kind's base unit.
-/// Invariant: factor > 0.
-pub struct Unit {
+/// Overflow storage for non-packed, BigInt-factor, or VIM-tagged units.
+pub struct UnitFull {
     pub kind: Kind,
     pub factor: Rat,
     pub kind_tag: Option<str> = .None,
+}
+
+/// A unit: a kind and an exact positive rational factor of the kind's base unit.
+/// Compact 32-byte representation with zero Vecs / zero drop glue on SI and small-factor units:
+/// - `Pow10 { kind, exp }`: packed SI dimension + factor 10^exp, untagged.
+/// - `SmallRat { kind, num, den }`: packed SI dimension + reduced positive rational num/den (not 10^exp), untagged.
+/// - `Full(Vec<UnitFull>)`: non-packed Kind, BigInt factor, or VIM kind_tag (1-element Vec).
+/// Invariant: factor > 0, and every untagged packed-kind unit is stored in its most compact canonical variant.
+pub enum Unit {
+    Pow10 { kind: u64, exp: i64 },
+    SmallRat { kind: u64, num: i64, den: i64 },
+    Full(Vec<UnitFull>),
+}
+
+/// Canonical constructor from (kind, factor, kind_tag): automatically packs into `Pow10` or `SmallRat`.
+pub fn Unit.from_parts(move kind: Kind, move factor: Rat, move kind_tag: Option<str>) -> Unit {
+    if kind.is_packed() && kind_tag.is_none() {
+        if power_of_ten(factor) is .Some(e) {
+            return Unit.Pow10 { kind: kind.packed, exp: e }
+        }
+        if factor.num.limbs.len() == 0 && factor.den.limbs.len() == 0 {
+            return Unit.SmallRat { kind: kind.packed, num: factor.num.small, den: factor.den.small }
+        }
+    }
+    Unit.Full([UnitFull { kind, factor, kind_tag }])
+}
+
+/// Canonical untagged constructor from (kind, factor).
+pub fn Unit.make(move kind: Kind, move factor: Rat) -> Unit {
+    Unit.from_parts(move kind, move factor, .None)
 }
 
 pub fn Unit.new(move kind: Kind, move factor: Rat) -> Unit fails { Undefined } {
     if !factor.is_pos() {
         fail .OutOfDomain
     }
-    Unit { kind, factor }
+    Unit.from_parts(move kind, move factor, .None)
+}
+
+/// Extract the unit's `Kind`.
+pub fn Unit.kind(u: Unit) -> Kind {
+    match u {
+        .Pow10 { kind, exp: _ } => Kind { packed: kind, entries: [] },
+        .SmallRat { kind, num: _, den: _ } => Kind { packed: kind, entries: [] },
+        .Full(v) => v[0].kind.clone(),
+    }
+}
+
+/// Extract the unit's exact positive rational `factor`.
+pub fn Unit.factor(u: Unit) -> Rat {
+    match u {
+        .Pow10 { kind: _, exp } => Rat.pow10(exp),
+        .SmallRat { kind: _, num, den } => Rat { num: BigInt { small: num, limbs: [] }, den: BigInt { small: den, limbs: [] } },
+        .Full(v) => v[0].factor.clone(),
+    }
+}
+
+/// Extract the unit's optional VIM 1.2 kind tag.
+pub fn Unit.kind_tag(u: Unit) -> Option<str> {
+    match u {
+        .Pow10 { kind: _, exp: _ } => .None,
+        .SmallRat { kind: _, num: _, den: _ } => .None,
+        .Full(v) => v[0].kind_tag.clone(),
+    }
+}
+
+/// Return a copy of `u` with its VIM kind tag replaced.
+pub fn Unit.with_kind_tag(u: Unit, move tag: Option<str>) -> Unit {
+    if tag.is_none() {
+        match u {
+            .Pow10 { kind, exp } => return Unit.Pow10 { kind, exp },
+            .SmallRat { kind, num, den } => return Unit.SmallRat { kind, num, den },
+            .Full(v) => return Unit.from_parts(v[0].kind.clone(), v[0].factor.clone(), .None),
+        }
+    }
+    Unit.Full([UnitFull { kind: u.kind(), factor: u.factor(), kind_tag: tag }])
+}
+
+/// Whether this unit is an untagged base unit (factor == 1).
+pub fn Unit.is_base(u: Unit) -> bool {
+    match u {
+        .Pow10 { kind: _, exp } => exp == 0,
+        .SmallRat { kind: _, num: _, den: _ } => false,
+        .Full(v) => v[0].factor.num.is_one() && v[0].factor.den.is_one(),
+    }
 }
 
 /// Whether two units have compatible VIM 1.2 kinds of quantity:
 /// same dimension, and either untagged or identical kind tags.
 pub fn Unit.same_kind(a: Unit, b: Unit) -> bool {
-    if a.kind != b.kind {
-        return false
-    }
-    match (a.kind_tag, b.kind_tag) {
-        (.Some(ka), .Some(kb)) => ka == kb,
-        _ => true,
+    match (a, b) {
+        (.Pow10 { kind: k1, exp: _ }, .Pow10 { kind: k2, exp: _ }) => k1 == k2,
+        (.Pow10 { kind: k1, exp: _ }, .SmallRat { kind: k2, num: _, den: _ }) => k1 == k2,
+        (.SmallRat { kind: k1, num: _, den: _ }, .Pow10 { kind: k2, exp: _ }) => k1 == k2,
+        (.SmallRat { kind: k1, num: _, den: _ }, .SmallRat { kind: k2, num: _, den: _ }) => k1 == k2,
+        _ => {
+            if a.kind() != b.kind() {
+                return false
+            }
+            match (a.kind_tag(), b.kind_tag()) {
+                (.Some(ka), .Some(kb)) => ka == kb,
+                _ => true,
+            }
+        },
     }
 }
 
 /// Combine kind tags of two compatible units (preserving any tag).
 pub fn Unit.join_kind_tag(a: Unit, b: Unit) -> Option<str> {
-    match (a.kind_tag, b.kind_tag) {
-        (.Some(ka), _) => .Some(ka.clone()),
-        (.None, .Some(kb)) => .Some(kb.clone()),
+    match (a.kind_tag(), b.kind_tag()) {
+        (.Some(ka), _) => .Some(ka),
+        (.None, .Some(kb)) => .Some(kb),
         _ => .None,
     }
 }
 
 /// A kind's base unit (factor 1).
 pub fn Unit.base(move kind: Kind) -> Unit {
-    Unit { kind, factor: Rat.one() }
+    if kind.is_packed() {
+        return Unit.Pow10 { kind: kind.packed, exp: 0 }
+    }
+    Unit.Full([UnitFull { kind, factor: Rat.one(), kind_tag: .None }])
 }
 
 /// Power of ten 10^s of a kind's base unit (e.g. kEUR is decimal(EUR, 3)).
 pub fn Unit.decimal(move kind: Kind, s: i64) -> Unit {
-    Unit { kind, factor: Rat.pow10(s) }
+    if kind.is_packed() {
+        return Unit.Pow10 { kind: kind.packed, exp: s }
+    }
+    Unit.Full([UnitFull { kind, factor: Rat.pow10(s), kind_tag: .None }])
 }
 
-/// Zero-allocation fast clone of Unit when SI-packed, small-factor, and untagged (skips 3 Vec.clone calls).
+/// Zero-allocation fast clone of Unit (2–3 register copies for `Pow10`/`SmallRat`).
 pub fn Unit.fast_clone(u: Unit) -> Unit {
-    if u.kind.is_packed() && u.factor.num.limbs.len() == 0 && u.factor.den.limbs.len() == 0 && u.kind_tag.is_none() {
-        return Unit {
-            kind: Kind { packed: u.kind.packed, entries: [] },
-            factor: Rat {
-                num: BigInt { small: u.factor.num.small, limbs: [] },
-                den: BigInt { small: u.factor.den.small, limbs: [] },
-            },
-            kind_tag: .None,
-        }
+    match u {
+        .Pow10 { kind, exp } => Unit.Pow10 { kind, exp },
+        .SmallRat { kind, num, den } => Unit.SmallRat { kind, num, den },
+        .Full(v) => Unit.Full([UnitFull { kind: v[0].kind.clone(), factor: v[0].factor.clone(), kind_tag: v[0].kind_tag.clone() }]),
     }
-    u.clone()
 }
 
 /// Dimensionless unit 1.
 pub fn Unit.one() -> Unit {
-    Unit.base(Kind.one())
+    Unit.Pow10 { kind: Kind.one().packed, exp: 0 }
 }
 
 pub fn Unit.mul(a: Unit, b: Unit) -> Unit {
-    Unit { kind: a.kind.mul(b.kind), factor: a.factor.mul(b.factor) }
+    Unit.from_parts(a.kind().mul(b.kind()), a.factor().mul(b.factor()), .None)
 }
 
 pub fn Unit.inv(a: Unit) -> Unit {
-    Unit { kind: a.kind.inv(), factor: a.factor.inv() ?? Rat.one() }
+    match a {
+        .Pow10 { kind, exp } => {
+            let ik = Kind { packed: kind, entries: [] }.inv()
+            if ik.is_packed() {
+                return Unit.Pow10 { kind: ik.packed, exp: -exp }
+            }
+            Unit.Full([UnitFull { kind: ik, factor: Rat.pow10(-exp), kind_tag: .None }])
+        },
+        .SmallRat { kind, num, den } => {
+            let ik = Kind { packed: kind, entries: [] }.inv()
+            if ik.is_packed() {
+                return Unit.SmallRat { kind: ik.packed, num: den, den: num }
+            }
+            Unit.Full([UnitFull { kind: ik, factor: Rat { num: BigInt { small: den, limbs: [] }, den: BigInt { small: num, limbs: [] } }, kind_tag: .None }])
+        },
+        .Full(v) => Unit.from_parts(v[0].kind.inv(), v[0].factor.inv() ?? Rat.one(), .None),
+    }
 }
 
 pub fn Unit.div(a: Unit, b: Unit) -> Unit {
@@ -79,22 +180,42 @@ pub fn Unit.div(a: Unit, b: Unit) -> Unit {
 }
 
 pub fn Unit.pow(u: Unit, n: i64) -> Unit {
-    let tag: Option<str> = if n == 1 { u.kind_tag.clone() } else { .None }
-    Unit { kind: u.kind.zpow(n), factor: u.factor.pow(n) ?? Rat.one(), kind_tag: tag }
+    let tag: Option<str> = if n == 1 { u.kind_tag() } else { .None }
+    match u {
+        .Pow10 { kind, exp } => {
+            let pk = Kind { packed: kind, entries: [] }.zpow(n)
+            if pk.is_packed() {
+                return Unit.Pow10 { kind: pk.packed, exp: exp * n }
+            }
+            Unit.Full([UnitFull { kind: pk, factor: Rat.pow10(exp * n), kind_tag: .None }])
+        },
+        _ => Unit.from_parts(u.kind().zpow(n), u.factor().pow(n) ?? Rat.one(), move tag),
+    }
 }
 
 impl std.Eq for Unit {
     pub fn eq(a: Unit, b: Unit) -> bool {
-        a.kind == b.kind && a.factor == b.factor && a.kind_tag == b.kind_tag
+        match (a, b) {
+            (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => k1 == k2 && e1 == e2,
+            (.SmallRat { kind: k1, num: n1, den: d1 }, .SmallRat { kind: k2, num: n2, den: d2 }) => k1 == k2 && n1 == n2 && d1 == d2,
+            (.Full(v1), .Full(v2)) => v1[0].kind == v2[0].kind && v1[0].factor == v2[0].factor && v1[0].kind_tag == v2[0].kind_tag,
+            _ => false,
+        }
     }
 }
 
 impl std.Hash for Unit {
     pub fn hash(u: Unit) -> u64 {
-        let h = std.hash.wymix(u.kind.hash(), u.factor.hash())
-        match u.kind_tag {
-            .Some(t) => std.hash.wymix(h, t.hash()),
-            .None => h,
+        match u {
+            .Pow10 { kind, exp } => std.hash.wymix(kind.hash(), std.hash.wymix(1, exp.hash())),
+            .SmallRat { kind, num, den } => std.hash.wymix(kind.hash(), std.hash.wymix(num.hash(), den.hash())),
+            .Full(v) => {
+                let h = std.hash.wymix(v[0].kind.hash(), v[0].factor.hash())
+                match v[0].kind_tag {
+                    .Some(t) => std.hash.wymix(h, t.hash()),
+                    .None => h,
+                }
+            },
         }
     }
 }
@@ -157,14 +278,20 @@ pub fn power_of_ten(r: Rat) -> Option<i64> {
 
 /// A unit as text: its kind and its factor ("EUR×10^3", "m×0.3048", "K×5/9").
 pub fn Unit.print(u: Unit) -> str {
-    let kp = u.kind.print()
-    match power_of_ten(u.factor) {
-        .Some(0) => kp,
-        .Some(s) => "${kp}×10^${s}",
-        .None => {
-            match try Decimal.from_rat(u.factor.clone()) {
-                .Ok(d) => "${kp}×${d.to_str()}",
-                .Err(_) => "${kp}×${u.factor.num.to_str()}/${u.factor.den.to_str()}",
+    let kp = u.kind().print()
+    match u {
+        .Pow10 { kind: _, exp } => if exp == 0 { kp } else { "${kp}×10^${exp}" },
+        _ => {
+            let f = u.factor()
+            match power_of_ten(f) {
+                .Some(0) => kp,
+                .Some(s) => "${kp}×10^${s}",
+                .None => {
+                    match try Decimal.from_rat(f.clone()) {
+                        .Ok(d) => "${kp}×${d.to_str()}",
+                        .Err(_) => "${kp}×${f.num.to_str()}/${f.den.to_str()}",
+                    }
+                },
             }
         },
     }

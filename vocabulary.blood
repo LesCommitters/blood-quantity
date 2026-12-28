@@ -159,7 +159,7 @@ pub fn Vocabulary.new(defs: [DimDef]) -> Vocabulary fails { Error } {
             }
             table.push(JargonEntry {
                 symbol: u.symbol.clone(),
-                unit: Unit { kind: k.clone(), factor: move r, kind_tag: u.kind_tag.clone() },
+                unit: Unit.from_parts(k.clone(), move r, u.kind_tag.clone()),
             })
         }
     }
@@ -182,7 +182,7 @@ pub fn Vocabulary.unit(v: Vocabulary, sym: str) -> Option<Unit> {
 /// The unit of a symbol, checked to have kind `k`.
 pub fn Vocabulary.unit_of(v: Vocabulary, sym: str, k: Kind) -> Option<Unit> {
     let u = v.unit(sym)?
-    if u.kind == k {
+    if u.kind() == k {
         .Some(u)
     } else {
         .None
@@ -209,8 +209,8 @@ pub fn Vocabulary.kinds(v: Vocabulary) -> Vec<Kind> {
     let out: Vec<Kind> = []
     let seen = Set.new<Kind>()
     for e in v.jargon {
-        if seen.insert(e.unit.kind.clone()) {
-            out.push(e.unit.kind.clone())
+        if seen.insert(e.unit.kind()) {
+            out.push(e.unit.kind())
         }
     }
     out
@@ -226,19 +226,19 @@ pub fn Vocabulary.merge(a: Vocabulary, b: Vocabulary) -> Vocabulary fails { Erro
     for e in b.jargon {
         match jargon_lookup(table.view_of(), e.symbol) {
             .Some(existing) => {
-                if existing.kind != e.unit.kind || existing.factor != e.unit.factor || !existing.same_kind(e.unit) {
+                if existing.kind() != e.unit.kind() || existing.factor() != e.unit.factor() || !existing.same_kind(e.unit) {
                     fail Error.new("symbol ${e.symbol} names two units")
                 }
                 let joined = existing.join_kind_tag(e.unit)
                 for i in 0..table.len() {
                     if table[i].symbol == e.symbol {
-                        table[i].unit.kind_tag = joined.clone()
+                        table[i].unit = table[i].unit.with_kind_tag(joined.clone())
                     }
                 }
             },
             .None => {
                 // Refuse if `a` already declares a different symbol for the same power-of-ten unit
-                if power_of_ten(e.unit.factor).is_some() {
+                if power_of_ten(e.unit.factor()).is_some() {
                     for ex in a.jargon {
                         if ex.unit == e.unit && ex.symbol != e.symbol {
                             // Allow base-name + non-base alias if both are in the SAME vocabulary,

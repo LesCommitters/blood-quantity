@@ -139,9 +139,9 @@ test "unit parsing, printing, and vocabulary" {
             ],
         },
     ])?
-    assert v.parse_unit("km/h") is .Some(kmh) && kmh.kind.print() == "m·s^-1"
-    assert v.parse_unit("m²") is .Some(m2) && m2.kind.print() == "m^2"
-    assert v.parse_unit("1/s") is .Some(hz) && hz.kind.print() == "s^-1"
+    assert v.parse_unit("km/h") is .Some(kmh) && kmh.kind().print() == "m·s^-1"
+    assert v.parse_unit("m²") is .Some(m2) && m2.kind().print() == "m^2"
+    assert v.parse_unit("1/s") is .Some(hz) && hz.kind().print() == "s^-1"
     // Ambiguous double slash or product in denominator refused
     assert v.parse_unit("m/s/s").is_none()
     assert v.parse_unit("m/s·s").is_none()

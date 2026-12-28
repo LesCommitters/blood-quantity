@@ -9,7 +9,7 @@ pub struct Scale {
 }
 
 pub fn Scale.new(move unit: Unit, move origin: Quantity, symbol: str) -> Scale fails { Undefined } {
-    if unit.kind != origin.unit.kind {
+    if unit.kind() != origin.unit.kind() {
         fail .KindMismatch
     }
     Scale { unit, origin, symbol: symbol.clone() }

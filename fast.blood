@@ -609,7 +609,7 @@ pub fn UnitRegistry.register(mut r: UnitRegistry, symbol: str, unit: quantity.Un
         }
         return existing
     }
-    let kkey = KindKey { kind: unit.kind.clone(), tag: unit.kind_tag.clone() }
+    let kkey = KindKey { kind: unit.kind(), tag: unit.kind_tag() }
     let kid: u32 = match try r.kind_ids.get(kkey) {
         .Ok(id) => id,
         .Err(_) => {
@@ -619,8 +619,9 @@ pub fn UnitRegistry.register(mut r: UnitRegistry, symbol: str, unit: quantity.Un
         },
     }
     let id = r.units.len().to_u32()
-    let de = rat_dec_exp(unit.factor)
-    let (e2, e5, cn, cd, has25) = factor25_rat(unit.factor)
+    let uf = unit.factor()
+    let de = rat_dec_exp(uf)
+    let (e2, e5, cn, cd, has25) = factor25_rat(uf)
     r.units.push(UnitMeta {
         unit: unit.clone(),
         symbol: symbol.clone(),

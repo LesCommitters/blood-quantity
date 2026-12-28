@@ -6,7 +6,7 @@ priv fn e_qty(m: i64, exp: i64) -> Quantity { Quantity.make(Decimal.make_i64(m, 
 test "quantity arithmetic, equivalence, and mixed units" {
     let m = Unit.base(Kind.base("m"))
     let km = Unit.decimal(Kind.base("m"), 3)
-    let ft = Unit { kind: Kind.base("m"), factor: Rat.from_i64_pair(3048, 10000)? }
+    let ft = Unit.make(Kind.base("m"), Rat.from_i64_pair(3048, 10000)?)
     let s = Unit.base(Kind.base("s"))
 
     let q1 = Quantity.make(Decimal.from_i64(1), km.clone())
@@ -22,7 +22,7 @@ test "quantity arithmetic, equivalence, and mixed units" {
     let dist = Quantity.make(Decimal.from_i64(100), m.clone())
     let dur = Quantity.make(Decimal.from_i64(4), s.clone())
     let speed = dist.divide(dur)?
-    assert speed.unit.kind.print() == "m·s^-1"
+    assert speed.unit.kind().print() == "m·s^-1"
     assert speed.value() == Rat.from_i64(25)
     assert speed.mul(dur) == dist
 
@@ -31,7 +31,7 @@ test "quantity arithmetic, equivalence, and mixed units" {
 
     // Power
     let area = Quantity.make(Decimal.from_i64(3), m.clone()).pow(2)?
-    assert area.unit.kind.print() == "m^2"
+    assert area.unit.kind().print() == "m^2"
     assert area.value() == Rat.from_i64(9)
 
     // Tolerances
@@ -53,8 +53,8 @@ test "rounding, division with remainder, decomposition" {
 
     // 1.75 h -> 1 h 45 min
     let sK = Kind.base("s")
-    let hour = Unit { kind: sK.clone(), factor: Rat.from_i64(3600) }
-    let minute = Unit { kind: sK, factor: Rat.from_i64(60) }
+    let hour = Unit.make(sK.clone(), Rat.from_i64(3600))
+    let minute = Unit.make(sK, Rat.from_i64(60))
     let parts = Quantity.make(Decimal.make_i64(175, -2), hour.clone()).decompose([hour.clone(), minute.clone()])?
     assert parts.len() == 2
     assert parts[0].amount == Decimal.from_i64(1)
@@ -103,5 +103,5 @@ test "allocation, split, partition, proration, totals, normalize" {
     assert norm.amount == Decimal.from_i64(1000)
 
     let mi = define_unit(Quantity.make(Decimal.make_i64(1609344, -3), m))?
-    assert mi.factor == Rat.from_i64_pair(1609344, 1000)?
+    assert mi.factor() == Rat.from_i64_pair(1609344, 1000)?
 }

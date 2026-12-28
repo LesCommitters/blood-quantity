@@ -101,13 +101,13 @@ pub fn vocabulary() -> quantity.Vocabulary {
     // Tag `cd` as luminous intensity (distinct from `lm` luminous flux)
     for i in 0..v.jargon.len() {
         if v.jargon[i].symbol == "cd" {
-            v.jargon[i].unit.kind_tag = .Some("luminous intensity")
+            v.jargon[i].unit = v.jargon[i].unit.with_kind_tag(.Some("luminous intensity"))
             let _ = v.index.insert("cd", v.jargon[i].unit.clone())
         }
     }
     // Add `N·m` as torque (distinct from `J` energy)
     if quantity.Kind.parse("kg·m^2·s^-2") is .Some(tk) {
-        let nm_u = quantity.Unit { kind: tk, factor: quantity.Rat.one(), kind_tag: .Some("torque") }
+        let nm_u = quantity.Unit.from_parts(tk, quantity.Rat.one(), .Some("torque"))
         v.jargon.push(quantity.JargonEntry {
             symbol: "N·m",
             unit: nm_u.clone(),
@@ -188,7 +188,7 @@ pub fn celsius() -> quantity.Scale {
 /// The degree Fahrenheit: 5/9 K.
 pub fn degree_fahrenheit() -> quantity.Unit {
     let f = quantity.Rat.from_i64_pair(5, 9) ?? quantity.Rat.one()
-    quantity.Unit { kind: temperature(), factor: f }
+    quantity.Unit.make(temperature(), f)
 }
 
 /// The Fahrenheit scale: degrees of 5/9 K from 459.67 of them above absolute zero.
@@ -214,7 +214,7 @@ pub fn rankine() -> quantity.Scale {
 /// The Rømer scale: degrees of 40/21 K, with 7.5 °Rø = 0 °C = 273.15 K (origin 36241/140 K).
 pub fn romer() -> quantity.Scale {
     let f = quantity.Rat.from_i64_pair(40, 21) ?? quantity.Rat.one()
-    let u = quantity.Unit { kind: temperature(), factor: f }
+    let u = quantity.Unit.make(temperature(), f)
     let orig_val = quantity.Rat.from_i64_pair(36241, 140) ?? quantity.Rat.zero()
     let orig = quantity.Quantity.normal_of(temperature(), orig_val)
     quantity.Scale {
@@ -231,7 +231,7 @@ pub fn from_nanos(ns: i64) -> quantity.Quantity {
 
 /// Convert a time Quantity to an exact nanosecond i64 count; fails with KindMismatch or OutOfRange.
 pub fn to_nanos(q: quantity.Quantity) -> i64 fails { quantity.Undefined } {
-    if q.unit.kind != time() {
+    if q.unit.kind() != time() {
         fail .KindMismatch
     }
     let n = q.value().mul(quantity.Rat.pow10(9))

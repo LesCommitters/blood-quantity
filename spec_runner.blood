@@ -178,7 +178,7 @@ priv fn parse_spec_arg_str(v: quantity.Vocabulary, s: str) -> Result<SpecArg, st
             .Some(d) => quantity.Point.make(move d, sc),
             .None => {
                 if parse_rat_str(amt_s) is .Some(r) {
-                    let off = quantity.Quantity.normal_of(sc.unit.kind.clone(), r.mul(sc.unit.factor))
+                    let off = quantity.Quantity.normal_of(sc.unit.kind(), r.mul(sc.unit.factor()))
                     quantity.Point { scale: sc, offset: off }
                 } else {
                     return .Err("malformed")
@@ -200,7 +200,7 @@ priv fn parse_spec_arg_str(v: quantity.Vocabulary, s: str) -> Result<SpecArg, st
         if (try quantity.Decimal.from_rat(r.clone())) is .Ok(d) {
             return .Ok(.Qty(quantity.Quantity.make(move d, move u)))
         }
-        return .Ok(.Qty(quantity.Quantity.normal_of(u.kind, r.mul(u.factor))))
+        return .Ok(.Qty(quantity.Quantity.normal_of(u.kind(), r.mul(u.factor()))))
     }
     .Err("malformed")
 }
@@ -216,13 +216,13 @@ priv fn parse_spec_unit(v: quantity.Vocabulary, raw: str) -> Option<quantity.Uni
         return .Some(u)
     }
     if t == "rad" {
-        return .Some(quantity.Unit { kind: quantity.Kind.one(), factor: quantity.Rat.one(), kind_tag: .Some("plane angle") })
+        return .Some(quantity.Unit.from_parts(quantity.Kind.one(), quantity.Rat.one(), .Some("plane angle")))
     }
     if t == "sr" {
-        return .Some(quantity.Unit { kind: quantity.Kind.one(), factor: quantity.Rat.one(), kind_tag: .Some("solid angle") })
+        return .Some(quantity.Unit.from_parts(quantity.Kind.one(), quantity.Rat.one(), .Some("solid angle")))
     }
     if t == "m/m" || t == "m^2/m^2" {
-        return .Some(quantity.Unit { kind: quantity.Kind.one(), factor: quantity.Rat.one(), kind_tag: .Some("ratio") })
+        return .Some(quantity.Unit.from_parts(quantity.Kind.one(), quantity.Rat.one(), .Some("ratio")))
     }
     // Handle single slash with parenthesized denominator: "num/(a·b)"
     let slash_parts = t.split("/")
@@ -284,7 +284,7 @@ priv fn eval_spec_arg(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<Spec
                 if (c.opt_str("kind") ?? .None) is .Some(ktag) {
                     if res is .Ok(.Qty(q)) {
                         let q2 = quantity.Quantity {
-                            unit: quantity.Unit { kind: q.unit.kind.clone(), factor: q.unit.factor.clone(), kind_tag: .Some(ktag) },
+                            unit: q.unit.with_kind_tag(.Some(ktag)),
                             amount: q.amount.clone(),
                         }
                         return .Ok(.Qty(q2))
@@ -304,7 +304,7 @@ priv fn eval_spec_arg(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<Spec
                 if !in_r.is_pos() {
                     return .Err("out-of-domain")
                 }
-                let target = quantity.Unit { kind: q.unit.kind.clone(), factor: in_r, kind_tag: q.unit.kind_tag.clone() }
+                let target = quantity.Unit.from_parts(q.unit.kind(), in_r, q.unit.kind_tag())
                 return match try q.convert(target) {
                     .Ok(conv) => .Ok(.Qty(conv)),
                     .Err(u) => .Err(reason_of_undefined(u)),
@@ -606,17 +606,17 @@ priv fn format_with_write_policy(
     left_unit_str: Option<str>,
 ) -> SpecOutcome {
     let target_str = match policy {
-        "left-operand" => left_unit_str ?? q.unit.kind.print(),
-        "as-given" | "fractions" => unit_param ?? q.unit.kind.print(),
+        "left-operand" => left_unit_str ?? q.unit.kind().print(),
+        "as-given" | "fractions" => unit_param ?? q.unit.kind().print(),
         _ => return .Value(q.clone()),
     }
     let .Some(target_u) = parse_spec_unit(v, target_str) else {
         return .Reason("unsupported")
     }
-    if q.unit.kind != target_u.kind {
+    if q.unit.kind() != target_u.kind() {
         return .Reason("refused")
     }
-    let ratio = q.value().div(target_u.factor) ?? quantity.Rat.zero()
+    let ratio = q.value().div(target_u.factor()) ?? quantity.Rat.zero()
     let num_str = match try quantity.Decimal.from_rat(ratio.clone()) {
         .Ok(d) => d.to_str(),
         .Err(_) => if policy == "fractions" {
@@ -886,7 +886,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             let .Some(target) = parse_spec_unit(v, us) else {
                 return .Reason("unsupported")
             }
-            if target.kind != args[0].unit.kind.div(args[1].unit.kind) {
+            if target.kind() != args[0].unit.kind().div(args[1].unit.kind()) {
                 return .Reason("refused")
             }
             .Some(target)
@@ -920,7 +920,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
         let .Some(mode) = parse_mode(mode_s) else {
             return .Reason("malformed")
         }
-        let expected_kind = args[0].unit.kind.div(args[1].unit.kind)
+        let expected_kind = args[0].unit.kind().div(args[1].unit.kind())
         // Both scale and quantum together is malformed
         if (c.opt_field("scale") ?? .None).is_some() && (c.opt_field("quantum") ?? .None).is_some() {
             return .Reason("malformed")
@@ -931,7 +931,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 .Ok(x) => x,
                 .Err(e) => return .Reason(e),
             }
-            if q_unit.unit.kind != expected_kind {
+            if q_unit.unit.kind() != expected_kind {
                 return .Reason("refused")
             }
             if !q_unit.value().is_pos() {
@@ -956,7 +956,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             let .Some(u) = parse_spec_unit(v, us) else {
                 return .Reason("unsupported")
             }
-            if u.kind != expected_kind {
+            if u.kind() != expected_kind {
                 return .Reason("refused")
             }
             u
@@ -971,7 +971,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             return .Reason("division-by-zero")
         }
         let raw_val = args[0].value().div(args[1].value()) ?? quantity.Rat.zero()
-        let in_u = raw_val.div(target.factor) ?? quantity.Rat.zero()
+        let in_u = raw_val.div(target.factor()) ?? quantity.Rat.zero()
         let scaled = in_u.mul(quantity.Rat.pow10(scale.to_i64()))
         let rounded = match try quantity.round_rat_checked(scaled, mode) {
             .Ok(n) => n,
@@ -1006,7 +1006,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             let .Some(target) = parse_spec_unit(v, us) else {
                 return .Reason("unsupported")
             }
-            if target.kind != args[0].unit.kind.zpow(n) {
+            if target.kind() != args[0].unit.kind().zpow(n) {
                 return .Reason("refused")
             }
             .Some(target)
@@ -1102,7 +1102,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             },
             .Qty(q) => {
                 if scale_of_str(us) is .Some(sc) {
-                    if q.unit.kind != quantity.si.temperature() {
+                    if q.unit.kind() != quantity.si.temperature() {
                         return .Reason("refused")
                     }
                     if q.value().is_neg() {
@@ -1225,7 +1225,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             },
             .Qty(q) => {
                 if scale_of_str(us) is .Some(sc) {
-                    if q.unit.kind != quantity.si.temperature() {
+                    if q.unit.kind() != quantity.si.temperature() {
                         return .Reason("refused")
                     }
                     let scale = match parse_scale_param(c) {
@@ -1244,7 +1244,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 let .Some(target) = parse_spec_unit(v, us) else {
                     return .Reason("unsupported")
                 }
-                if q.unit.kind != target.kind {
+                if q.unit.kind() != target.kind() {
                     return .Reason("refused")
                 }
                 if (c.opt_str("quantum") ?? .None) is .Some(qs) {
@@ -1369,7 +1369,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             return .Reason("malformed")
         }
         // Check kind mismatch BEFORE ratios validation (refused precedes out-of-domain)
-        if args[0].unit.kind != args[1].unit.kind {
+        if args[0].unit.kind() != args[1].unit.kind() {
             return .Reason("refused")
         }
         let .Some(rf) = (c.opt_field("ratios") ?? .None) else {
@@ -1399,7 +1399,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 _ => return .Reason("malformed"),
             }
         }
-        if args[0].unit.kind != args[1].unit.kind {
+        if args[0].unit.kind() != args[1].unit.kind() {
             return .Reason("refused")
         }
         let qv = args[1].value()
@@ -1762,7 +1762,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             .Err(e) => return .Reason(e),
         }
         if args.len() != 2 { return .Reason("malformed") }
-        if args[0].unit.kind != args[1].unit.kind { return .Reason("refused") }
+        if args[0].unit.kind() != args[1].unit.kind() { return .Reason("refused") }
         let mode_s = (c.opt_str("mode") ?? .None) ?? ""
         let .Some(mode) = parse_mode(mode_s) else { return .Reason("malformed") }
         if (c.opt_str("quantum") ?? .None) is .Some(qs) {
@@ -1770,7 +1770,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 .Ok(x) => x,
                 .Err(e) => return .Reason(e),
             }
-            if !q_step.unit.kind.is_one() { return .Reason("refused") }
+            if !q_step.unit.kind().is_one() { return .Reason("refused") }
             if !q_step.value().is_pos() { return .Reason("out-of-domain") }
             if args[1].value().is_zero() { return .Reason("division-by-zero") }
             let raw = args[0].value().div(args[1].value()) ?? quantity.Rat.zero()
@@ -1848,7 +1848,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             .Err(e) => return .Reason(e),
         }
         if args.len() != 2 { return .Reason("malformed") }
-        if args[0].unit.kind != args[1].unit.kind { return .Reason("refused") }
+        if args[0].unit.kind() != args[1].unit.kind() { return .Reason("refused") }
         let mode_s = (c.opt_str("mode") ?? .None) ?? ""
         let .Some(mode) = parse_mode(mode_s) else { return .Reason("malformed") }
         let part = match parse_scalar_field(c, "part") {
@@ -1872,7 +1872,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
         if args.len() != 3 { return .Reason("malformed") }
         return match (args[0], args[1], args[2]) {
             (.Qty(x), .Qty(lo), .Qty(hi)) => {
-                if x.unit.kind != lo.unit.kind || x.unit.kind != hi.unit.kind {
+                if x.unit.kind() != lo.unit.kind() || x.unit.kind() != hi.unit.kind() {
                     return .Reason("refused")
                 }
                 if hi.value() < lo.value() {
@@ -1906,7 +1906,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
         if args.len() != 3 { return .Reason("malformed") }
         return match (args[0], args[1], args[2]) {
             (.Qty(x), .Qty(lo), .Qty(hi)) => {
-                if x.unit.kind != lo.unit.kind || x.unit.kind != hi.unit.kind {
+                if x.unit.kind() != lo.unit.kind() || x.unit.kind() != hi.unit.kind() {
                     return .Reason("refused")
                 }
                 .BoolVal(lo.value() <= x.value() && x.value() <= hi.value())
@@ -1934,7 +1934,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             .Err(e) => return .Reason(e),
         }
         if args.len() != 3 { return .Reason("malformed") }
-        if args[0].unit.kind != args[1].unit.kind || args[0].unit.kind != args[2].unit.kind {
+        if args[0].unit.kind() != args[1].unit.kind() || args[0].unit.kind() != args[2].unit.kind() {
             return .Reason("refused")
         }
         if args[2].value().is_neg() {
@@ -1951,7 +1951,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             .Err(e) => return .Reason(e),
         }
         if args.len() != 3 { return .Reason("malformed") }
-        if args[0].unit.kind != args[1].unit.kind || !args[2].unit.kind.is_one() {
+        if args[0].unit.kind() != args[1].unit.kind() || !args[2].unit.kind().is_one() {
             return .Reason("refused")
         }
         if args[2].value().is_neg() {
@@ -2005,10 +2005,10 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             .Ok(d) => d.to_str(),
             .Err(_) => val.show_str(),
         }
-        if args[0].unit.kind.is_one() {
+        if args[0].unit.kind().is_one() {
             return .TextVal(num_str)
         }
-        return .TextVal("${num_str} ${args[0].unit.kind.print()}")
+        return .TextVal("${num_str} ${args[0].unit.kind().print()}")
     }
     if op == "compact" {
         let args = match collect_args(v, c) {
@@ -2121,7 +2121,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                     p.scale.clone()
                 }
                 let diff_val = p.absolute().value().sub(target_sc.origin.value())
-                let amt_r = diff_val.div(target_sc.unit.factor) ?? quantity.Rat.zero()
+                let amt_r = diff_val.div(target_sc.unit.factor()) ?? quantity.Rat.zero()
                 let num_str = match try quantity.Decimal.from_rat(amt_r.clone()) {
                     .Ok(d) => d.to_str(),
                     .Err(_) => amt_r.show_str(),
@@ -2207,7 +2207,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                             return .Reason("refused")
                         }
                         let diff_val = p.absolute().value().sub(target_sc.origin.value())
-                        let amt_r = diff_val.div(target_sc.unit.factor) ?? quantity.Rat.zero()
+                        let amt_r = diff_val.div(target_sc.unit.factor()) ?? quantity.Rat.zero()
                         let d = match try quantity.Decimal.from_rat(amt_r) {
                             .Ok(dv) => dv,
                             .Err(_) => return .Reason("non-terminating"),
@@ -2255,7 +2255,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
         if n > 1000000 || n < -1000000 {
             return .Reason("out-of-range")
         }
-        if u.kind.max_abs_exp() > 1000000 {
+        if u.kind().max_abs_exp() > 1000000 {
             return .Reason("out-of-range")
         }
         return .UnitVal(u.pow(n))
@@ -2307,7 +2307,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
         }
         let dim_s = (c.opt_str("dimension") ?? .None) ?? ""
         let .Some(k) = quantity.Kind.parse(dim_s) else { return .Reason("malformed") }
-        if u.kind == k {
+        if u.kind() == k {
             return .UnitVal(u)
         }
         return .Reason("refused")
@@ -2420,7 +2420,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
 priv fn value_matches_json(q: quantity.Quantity, exp: std.json.Cursor) -> bool {
     let dim = (exp.opt_str("dimension") ?? .None) ?? ""
     let val_s = (exp.opt_str("value") ?? .None) ?? ""
-    if q.unit.kind.print() != dim {
+    if q.unit.kind().print() != dim {
         return false
     }
     match parse_rat_str(val_s) {
@@ -2582,7 +2582,7 @@ priv fn outcome_matches_json(got: SpecOutcome, exp: std.json.Cursor, refusable: 
                 }
                 if (exp.opt_str("factor") ?? .None) is .Some(want_f) {
                     return match got {
-                        .UnitVal(u) => u.kind.print() == want_d && parse_rat_str(want_f) == .Some(u.factor.clone()),
+                        .UnitVal(u) => u.kind().print() == want_d && parse_rat_str(want_f) == .Some(u.factor()),
                         _ => false,
                     }
                 }
@@ -2651,8 +2651,8 @@ priv struct ChunkResult {
 
 priv fn format_got_str(got: SpecOutcome) -> str {
     match got {
-        .Value(q) => "${q.unit.kind.print()}=${q.value().show_str()}",
-        .PointVal(p) => "point(${p.absolute().unit.kind.print()}=${p.absolute().value().show_str()})",
+        .Value(q) => "${q.unit.kind().print()}=${q.value().show_str()}",
+        .PointVal(p) => "point(${p.absolute().unit.kind().print()}=${p.absolute().value().show_str()})",
         .TextVal(t) => "text($t)",
         .TextsVal(ts) => "texts(${ts.len()})",
         .LevelVal { level, unit } => "level(${level.show_str()} $unit)",

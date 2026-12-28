@@ -103,7 +103,7 @@ test "codec reading lenient, strict, groups, compound, fractions, space_product"
     assert plain.decode("  5   €  ")?.value() == Rat.from_i64(5)
     assert plain.decode("€ 5")?.value() == Rat.from_i64(5)
     assert plain.decode("5")?.value() == Rat.from_i64(5)
-    assert plain.decode("5")?.unit.kind == Kind.one()
+    assert plain.decode("5")?.unit.kind() == Kind.one()
 
     // Strict rejects lenient forms
     assert strict.decode("5 €")?.value() == Rat.from_i64(5)
@@ -134,7 +134,7 @@ test "codec reading lenient, strict, groups, compound, fractions, space_product"
 
     let c_sp = Codec.new(si_v.clone(), Notation { read: Reading { space_product: true } })?
     assert c_sp.decode("9.81 m s^-2")?.value() == Rat.from_i64_pair(981, 100)?
-    assert c_sp.decode("5 kW h")?.unit.kind.print() == "kg·m^2·s^-2"
+    assert c_sp.decode("5 kW h")?.unit.kind().print() == "kg·m^2·s^-2"
 
     // Fractions
     let hv = hourly_vocab()
@@ -142,7 +142,7 @@ test "codec reading lenient, strict, groups, compound, fractions, space_product"
         unit: .Preferred([PreferredUnit { kind_key: "s", symbol: "h" }]),
         fractions: true,
     })?
-    let min_u = Unit { kind: Kind.base("s"), factor: Rat.from_i64(60) }
+    let min_u = Unit.make(Kind.base("s"), Rat.from_i64(60))
     assert c_frac.encode(Quantity.make(Decimal.from_i64(1), min_u.clone()))? == "1/60 h"
     assert c_frac.encode(Quantity.make(Decimal.from_i64(-90), min_u.clone()))? == "-1.5 h"
     assert c_frac.encode(Quantity.make(Decimal.from_i64(-100), min_u))? == "-5/3 h"

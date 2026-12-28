@@ -131,7 +131,7 @@ pub fn LogScale.steps(s: LogScale) -> i64 {
 
 /// Ratio of x to the scale's reference.
 pub fn LogScale.ratio(s: LogScale, x: Quantity) -> Rat fails { Undefined } {
-    if x.unit.kind != s.reference.unit.kind {
+    if x.unit.kind() != s.reference.unit.kind() {
         fail .KindMismatch
     }
     x.value().div(s.reference.value())?
@@ -151,7 +151,7 @@ pub fn LogScale.gain(s: LogScale, r: Rat) -> Decimal fails { Undefined } {
 /// Exact level of a quantity: Nothing for zero, OutOfDomain for negative,
 /// NonTerminating unless ratio is a whole power of the base.
 pub fn LogScale.level(s: LogScale, x: Quantity) -> Level fails { Undefined } {
-    if x.unit.kind != s.reference.unit.kind {
+    if x.unit.kind() != s.reference.unit.kind() {
         fail .KindMismatch
     }
     if x.value().is_zero() {
@@ -192,7 +192,7 @@ pub fn LogScale.to_quantity(s: LogScale, lvl: Level) -> Quantity fails { Undefin
 
 /// Certified level rounded down to `decimals` decimals of a step, via exact integer power comparisons.
 pub fn LogScale.level_floor(s: LogScale, x: Quantity, decimals: u64) -> Level fails { Undefined } {
-    if x.unit.kind != s.reference.unit.kind {
+    if x.unit.kind() != s.reference.unit.kind() {
         fail .KindMismatch
     }
     let xv = x.value()
@@ -213,7 +213,7 @@ pub fn LogScale.level_floor(s: LogScale, x: Quantity, decimals: u64) -> Level fa
 
 /// Certified level rounded to the nearest 10^-decimals of a step (half up), via exact power comparisons.
 pub fn LogScale.level_nearest(s: LogScale, x: Quantity, decimals: u64) -> Level fails { Undefined } {
-    if x.unit.kind != s.reference.unit.kind {
+    if x.unit.kind() != s.reference.unit.kind() {
         fail .KindMismatch
     }
     let xv = x.value()

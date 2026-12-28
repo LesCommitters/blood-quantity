@@ -339,7 +339,7 @@ pub fn Codec.new(move vocabulary: Vocabulary, move style: Notation) -> Codec fai
             match u_opt {
                 .None => fail Error.new("Invalid Codec: unknown unit ${pref.symbol}"),
                 .Some(u) => {
-                    if u.kind.print() != pref.kind_key {
+                    if u.kind().print() != pref.kind_key {
                         fail Error.new("Invalid Codec: ${pref.symbol} is not a unit of ${pref.kind_key}")
                     }
                 },
@@ -359,7 +359,7 @@ pub fn Codec.new(move vocabulary: Vocabulary, move style: Notation) -> Codec fai
                 match u_opt {
                     .None => fail Error.new("Invalid Codec: unknown unit $sym"),
                     .Some(u) => {
-                        if u.kind.print() != ent.kind_key {
+                        if u.kind().print() != ent.kind_key {
                             fail Error.new("Invalid Codec: $sym is not a unit of ${ent.kind_key}")
                         }
                     },
@@ -613,7 +613,7 @@ priv fn resolve_unit(v: Vocabulary, u: Unit, compiled_tokens: Option<Map<Unit, s
     if tok_opt is .Some(t) {
         return (u.clone(), .Some(t))
     }
-    let b = Unit.base(u.kind.clone())
+    let b = Unit.base(u.kind())
     let btok_opt: Option<str> = match compiled_tokens {
         .Some(m) => {
             match m.get_cloned(b) {
@@ -626,10 +626,10 @@ priv fn resolve_unit(v: Vocabulary, u: Unit, compiled_tokens: Option<Map<Unit, s
     if btok_opt is .Some(t) {
         return (b, .Some(t))
     }
-    if u.kind.is_one() {
+    if u.kind().is_one() {
         return (b, .None)
     }
-    let all_bases = for e in u.kind.to_entries() {
+    let all_bases = for e in u.kind().to_entries() {
         if v.unit(e.name) != .Some(Unit.base(Kind.base(e.name))) {
             break false
         }
@@ -637,7 +637,7 @@ priv fn resolve_unit(v: Vocabulary, u: Unit, compiled_tokens: Option<Map<Unit, s
         true
     }
     if all_bases {
-        return (b, .Some(u.kind.print()))
+        return (b, .Some(u.kind().print()))
     }
     fail Error.new("the vocabulary cannot write the unit ${u.print()}")
 }
@@ -646,7 +646,7 @@ priv fn resolve_unit(v: Vocabulary, u: Unit, compiled_tokens: Option<Map<Unit, s
 /// and differing from the kind's base unit by a power of ten, the largest keeping |amount| >= 1,
 /// else the base unit. Zero stays in the base unit.
 pub fn compact_unit(v: Vocabulary, x: Quantity) -> Option<Unit> {
-    let base_u = Unit { kind: x.unit.kind.clone(), factor: Rat.one(), kind_tag: x.unit.kind_tag.clone() }
+    let base_u = Unit.from_parts(x.unit.kind(), Rat.one(), x.unit.kind_tag())
     if x.value().is_zero() {
         return .Some(base_u)
     }
@@ -655,13 +655,13 @@ pub fn compact_unit(v: Vocabulary, x: Quantity) -> Option<Unit> {
     let has_jargon_match = false
     for entry in v.jargon {
         let u = entry.unit
-        if u.kind == x.unit.kind && u.kind_tag == x.unit.kind_tag {
-            if exact_log(10, u.factor).is_some() {
+        if u.kind() == x.unit.kind() && u.kind_tag() == x.unit.kind_tag() {
+            if exact_log(10, u.factor()).is_some() {
                 has_jargon_match = true
-                if u.factor <= mag {
+                if u.factor() <= mag {
                     match best {
                         .Some(b) => {
-                            if b.factor < u.factor {
+                            if b.factor() < u.factor() {
                                 best = .Some(u.clone())
                             }
                         },
@@ -674,10 +674,10 @@ pub fn compact_unit(v: Vocabulary, x: Quantity) -> Option<Unit> {
         }
     }
     if has_jargon_match {
-        if base_u.factor <= mag {
+        if base_u.factor() <= mag {
             match best {
                 .Some(b) => {
-                    if b.factor < base_u.factor {
+                    if b.factor() < base_u.factor() {
                         best = .Some(base_u.clone())
                     }
                 },
@@ -697,7 +697,7 @@ pub fn compact_unit(v: Vocabulary, x: Quantity) -> Option<Unit> {
 /// to >= next larger power-of-ten unit's factor, advance to that unit; if rounding produces 0,
 /// return the base unit.
 priv fn compact_unit_with_prec(v: Vocabulary, x: Quantity, prec: Option<Precision>) -> Option<Unit> {
-    let base_u = Unit { kind: x.unit.kind.clone(), factor: Rat.one(), kind_tag: x.unit.kind_tag.clone() }
+    let base_u = Unit.from_parts(x.unit.kind(), Rat.one(), x.unit.kind_tag())
     if x.value().is_zero() {
         return .Some(base_u)
     }
@@ -706,16 +706,16 @@ priv fn compact_unit_with_prec(v: Vocabulary, x: Quantity, prec: Option<Precisio
     let has_jargon = false
     for entry in v.jargon {
         let u = entry.unit
-        if u.kind == x.unit.kind && u.kind_tag == x.unit.kind_tag {
-            if exact_log(10, u.factor).is_some() {
+        if u.kind() == x.unit.kind() && u.kind_tag() == x.unit.kind_tag() {
+            if exact_log(10, u.factor()).is_some() {
                 has_jargon = true
                 let dup = for c in candidates {
-                    if c.factor == u.factor { break true }
+                    if c.factor() == u.factor() { break true }
                 } else {
                     false
                 }
                 if !dup {
-                    if u.factor == Rat.one() {
+                    if u.factor() == Rat.one() {
                         has_base = true
                     }
                     candidates.push(u.clone())
@@ -729,11 +729,11 @@ priv fn compact_unit_with_prec(v: Vocabulary, x: Quantity, prec: Option<Precisio
     if !has_base {
         candidates.push(base_u.clone())
     }
-    candidates.sort_by { (a: Unit, b: Unit) -> Ordering => a.factor.cmp(b.factor) }
+    candidates.sort_by { (a: Unit, b: Unit) -> Ordering => a.factor().cmp(b.factor()) }
     let mag = x.value().abs()
     let idx_opt: Option<u64> = .None
     for i in 0..candidates.len() {
-        if candidates[i].factor <= mag {
+        if candidates[i].factor() <= mag {
             idx_opt = .Some(i)
         }
     }
@@ -743,7 +743,7 @@ priv fn compact_unit_with_prec(v: Vocabulary, x: Quantity, prec: Option<Precisio
     }
     if prec is .Some(p) {
         let cur_u0 = candidates[idx]
-        let q0 = mag.div(cur_u0.factor) ?? Rat.zero()
+        let q0 = mag.div(cur_u0.factor()) ?? Rat.zero()
         if (try amount_form_rat(q0, .Some(p))) is .Ok(pair0) {
             if pair0.0.is_zero() {
                 return .Some(base_u)
@@ -752,11 +752,11 @@ priv fn compact_unit_with_prec(v: Vocabulary, x: Quantity, prec: Option<Precisio
         while idx + 1 < candidates.len() {
             let cur_u = candidates[idx]
             let next_u = candidates[idx + 1]
-            let q = mag.div(cur_u.factor) ?? Rat.zero()
+            let q = mag.div(cur_u.factor()) ?? Rat.zero()
             if (try amount_form_rat(q, .Some(p))) is .Ok(pair) {
                 let rounded_amt = Rat.new(pair.0, BigInt.pow10(pair.1)) ?? Rat.zero()
-                let rounded_val = rounded_amt.mul(cur_u.factor)
-                if rounded_val >= next_u.factor {
+                let rounded_val = rounded_amt.mul(cur_u.factor())
+                if rounded_val >= next_u.factor() {
                     idx = idx + 1
                 } else {
                     break
@@ -831,7 +831,7 @@ priv fn amount_form_rat(q: Rat, prec: Option<Precision>) -> (BigInt, u64) fails 
 }
 
 priv fn amount_form(x: Quantity, u: Unit, prec: Option<Precision>) -> (BigInt, u64) fails { Error } {
-    let q = x.value().div(u.factor) ?? Rat.zero()
+    let q = x.value().div(u.factor()) ?? Rat.zero()
     amount_form_rat(q, prec)?
 }
 
@@ -851,10 +851,10 @@ priv fn pick_ladder_unit_with_prec(v: Vocabulary, symbols: [str], mag: Rat, prec
         return .None
     }
     // Sort candidates by ascending factor
-    candidates.sort_by { (a: (Unit, str), b: (Unit, str)) -> Ordering => a.0.factor.cmp(b.0.factor) }
+    candidates.sort_by { (a: (Unit, str), b: (Unit, str)) -> Ordering => a.0.factor().cmp(b.0.factor()) }
     if mag.is_zero() {
         for cand in candidates {
-            if cand.0.factor == Rat.one() {
+            if cand.0.factor() == Rat.one() {
                 return .Some(cand.clone())
             }
         }
@@ -862,7 +862,7 @@ priv fn pick_ladder_unit_with_prec(v: Vocabulary, symbols: [str], mag: Rat, prec
     }
     let idx: u64 = 0
     for i in 0..candidates.len() {
-        if candidates[i].0.factor <= mag {
+        if candidates[i].0.factor() <= mag {
             idx = i
         }
     }
@@ -870,11 +870,11 @@ priv fn pick_ladder_unit_with_prec(v: Vocabulary, symbols: [str], mag: Rat, prec
     // if rounding produces 0, pick the base unit (factor == 1) when present in the ladder.
     if prec is .Some(p) {
         let cur_u0 = candidates[idx].0
-        let q0 = mag.div(cur_u0.factor) ?? Rat.zero()
+        let q0 = mag.div(cur_u0.factor()) ?? Rat.zero()
         if (try amount_form_rat(q0, .Some(p))) is .Ok(pair0) {
             if pair0.0.is_zero() {
                 for cand in candidates {
-                    if cand.0.factor == Rat.one() {
+                    if cand.0.factor() == Rat.one() {
                         return .Some(cand.clone())
                     }
                 }
@@ -883,11 +883,11 @@ priv fn pick_ladder_unit_with_prec(v: Vocabulary, symbols: [str], mag: Rat, prec
         while idx + 1 < candidates.len() {
             let cur_u = candidates[idx].0
             let next_u = candidates[idx + 1].0
-            let q = mag.div(cur_u.factor) ?? Rat.zero()
+            let q = mag.div(cur_u.factor()) ?? Rat.zero()
             if (try amount_form_rat(q, .Some(p))) is .Ok(pair) {
                 let rounded_amt = Rat.new(pair.0, BigInt.pow10(pair.1)) ?? Rat.zero()
-                let rounded_val = rounded_amt.mul(cur_u.factor)
-                if rounded_val >= next_u.factor {
+                let rounded_val = rounded_amt.mul(cur_u.factor())
+                if rounded_val >= next_u.factor() {
                     idx = idx + 1
                 } else {
                     break
@@ -903,15 +903,15 @@ priv fn pick_ladder_unit_with_prec(v: Vocabulary, symbols: [str], mag: Rat, prec
 /// Resolve base unit for `.Base` / fallback: respect VIM 1.2 `kind_tag` first,
 /// else unique untagged derived SI symbol (Pa, N, W, V, Ω), else dimension normal form.
 priv fn resolve_base_unit(v: Vocabulary, u: Unit, compiled_tokens: Option<Map<Unit, str>>) -> (Unit, Option<str>) fails { Error } {
-    let k = u.kind
-    let b = Unit { kind: k.clone(), factor: Rat.one(), kind_tag: u.kind_tag.clone() }
+    let k = u.kind()
+    let b = Unit.from_parts(k.clone(), Rat.one(), u.kind_tag())
     if k.is_one() {
         return (b, .None)
     }
     // If the unit has a VIM 1.2 kind tag, look up the factor-1 symbol with that exact kind tag.
-    if u.kind_tag.is_some() {
+    if u.kind_tag().is_some() {
         for entry in v.jargon {
-            if entry.unit.kind == k && entry.unit.factor == Rat.one() && entry.unit.kind_tag == u.kind_tag {
+            if entry.unit.kind() == k && entry.unit.factor() == Rat.one() && entry.unit.kind_tag() == u.kind_tag() {
                 return (entry.unit.clone(), .Some(entry.symbol.clone()))
             }
         }
@@ -924,7 +924,7 @@ priv fn resolve_base_unit(v: Vocabulary, u: Unit, compiled_tokens: Option<Map<Un
     // Untagged derived dimension: use unique untagged factor-1 symbol if one exists.
     let untagged_syms: Vec<str> = []
     for entry in v.jargon {
-        if entry.unit.kind == k && entry.unit.factor == Rat.one() && entry.unit.kind_tag.is_none() {
+        if entry.unit.kind() == k && entry.unit.factor() == Rat.one() && entry.unit.kind_tag().is_none() {
             untagged_syms.push(entry.symbol.clone())
         }
     }
@@ -1011,19 +1011,19 @@ priv fn kind_matches_mul_pow(a: Kind, i: i64, b_name: str, b_exp: i64, j: i64, t
 
 /// TW23 plainest 2-symbol composition for a non-coherent power-of-ten compound unit `target`.
 priv fn compose_compound_unit(v: Vocabulary, target: Unit) -> Option<str> {
-    let target_p10 = power_of_ten(target.factor)?
+    let target_p10 = power_of_ten(target.factor())?
     // Collect canonical writing symbols (first declared per (kind, factor, kind_tag)) with precomputed p10 exponent
     let syms: Vec<(str, Unit, u64, i64)> = []
     for idx in 0..v.jargon.len() {
         let e = v.jargon[idx]
-        if e.unit.kind.is_one() || e.symbol.contains("·") {
+        if e.unit.kind().is_one() || e.symbol.contains("·") {
             continue
         }
-        let .Some(p10) = power_of_ten(e.unit.factor) else {
+        let .Some(p10) = power_of_ten(e.unit.factor()) else {
             continue
         }
         let dup = for s in syms {
-            if s.3 == p10 && s.1.kind == e.unit.kind && s.1.kind_tag == e.unit.kind_tag {
+            if s.3 == p10 && s.1.kind() == e.unit.kind() && s.1.kind_tag() == e.unit.kind_tag() {
                 break true
             }
         } else {
@@ -1036,7 +1036,7 @@ priv fn compose_compound_unit(v: Vocabulary, target: Unit) -> Option<str> {
     // Pre-filter `b` candidates: single base dimension at positive power (only ~10 entries instead of 75+)
     let b_syms: Vec<(str, Unit, u64, i64, str, i64)> = []
     for s in syms {
-        if s.1.kind.single_entry() is .Some(se) {
+        if s.1.kind().single_entry() is .Some(se) {
             if se.1 > 0 {
                 b_syms.push((s.0.clone(), s.1.clone(), s.2, s.3, se.0, se.1))
             }
@@ -1051,7 +1051,7 @@ priv fn compose_compound_unit(v: Vocabulary, target: Unit) -> Option<str> {
     let best_b_idx: u64 = 999999
 
     for a in syms {
-        let a_se = a.1.kind.single_entry()
+        let a_se = a.1.kind().single_entry()
         let a_single = a_se.is_some()
         let max_i: i64 = if a_single { 3 } else { 1 }
         let a_p10 = a.3
@@ -1086,7 +1086,7 @@ priv fn compose_compound_unit(v: Vocabulary, target: Unit) -> Option<str> {
                     if j < 0 && b_p10 != 0 && (j < -1 || b_exp == 1) {
                         continue
                     }
-                    if !kind_matches_mul_pow(a.1.kind, i, b_name, b_exp, j, target.kind) {
+                    if !kind_matches_mul_pow(a.1.kind(), i, b_name, b_exp, j, target.kind()) {
                         continue
                     }
                     let nc = a_nc + b_nc
@@ -1134,14 +1134,14 @@ priv fn compose_compound_unit(v: Vocabulary, target: Unit) -> Option<str> {
 /// Resolve compact unit (TW22 + TW23), including compound dimensions like `m·s^-1` -> `km/s`,
 /// `m^3·s^-1` -> `mL/s`, `kg·m^-3` -> `kg/L`, `m^-1·s^-2` -> `hPa/kg`, `kg·m^5·s^-3` -> `kW·m^3`.
 priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>, compiled_tokens: Option<Map<Unit, str>>) -> (Unit, Option<str>) fails { Error } {
-    let k = x.unit.kind
+    let k = x.unit.kind()
     if compact_unit_with_prec(v, x, prec) is .Some(cu) {
-        if cu.factor == Rat.one() {
+        if cu.factor() == Rat.one() {
             return resolve_base_unit(v, cu, compiled_tokens)?
         }
         return resolve_unit(v, cu, compiled_tokens)?
     }
-    if x.value().is_zero() || x.unit.kind_tag.is_some() {
+    if x.value().is_zero() || x.unit.kind_tag().is_some() {
         return resolve_base_unit(v, x.unit, compiled_tokens)?
     }
     // Check if k has any kind-tagged symbol whose dimension is kg·m^2·s^-2 (energy/torque):
@@ -1159,18 +1159,18 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
             let best_pow_u: Option<Unit> = .None
             let best_pow_sym: Option<str> = .None
             for entry in v.jargon {
-                if entry.unit.kind == base_k && entry.unit.kind_tag.is_none() && exact_log(10, entry.unit.factor).is_some() {
-                    let pf = entry.unit.factor.pow(bexp) ?? Rat.one()
+                if entry.unit.kind() == base_k && entry.unit.kind_tag().is_none() && exact_log(10, entry.unit.factor()).is_some() {
+                    let pf = entry.unit.factor().pow(bexp) ?? Rat.one()
                     if pf <= mag {
                         match best_pow_u {
                             .Some(bu) => {
-                                if bu.factor < pf {
-                                    best_pow_u = .Some(Unit { kind: k.clone(), factor: pf })
+                                if bu.factor() < pf {
+                                    best_pow_u = .Some(Unit.make(k.clone(), pf))
                                     best_pow_sym = .Some(entry.symbol.clone())
                                 }
                             },
                             .None => {
-                                best_pow_u = .Some(Unit { kind: k.clone(), factor: pf })
+                                best_pow_u = .Some(Unit.make(k.clone(), pf))
                                 best_pow_sym = .Some(entry.symbol.clone())
                             },
                         }
@@ -1178,7 +1178,7 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
                 }
             }
             if best_pow_u is .Some(pu) {
-                if pu.factor != Rat.one() {
+                if pu.factor() != Rat.one() {
                     if best_pow_sym is .Some(psym) {
                         return (pu, .Some("${psym}^${bexp}"))
                     }
@@ -1201,33 +1201,33 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
     let num_cands: Vec<(Kind, Option<str>, u64, u64)> = []
     for a_idx in 0..v.jargon.len() {
         let ae = v.jargon[a_idx]
-        if ae.unit.kind.is_one() || ae.unit.factor != Rat.one() || ae.symbol.contains("·") {
+        if ae.unit.kind().is_one() || ae.unit.factor() != Rat.one() || ae.symbol.contains("·") {
             continue
         }
-        let a_is_base: u64 = match ae.unit.kind.single_entry() {
+        let a_is_base: u64 = match ae.unit.kind().single_entry() {
             .Some(se) => if se.1 == 1 { 1 } else { 0 },
             .None => 0,
         }
-        num_cands.push((ae.unit.kind.clone(), ae.unit.kind_tag.clone(), a_is_base, a_idx))
+        num_cands.push((ae.unit.kind(), ae.unit.kind_tag(), a_is_base, a_idx))
     }
     // Also add any dimension that has power-of-10 symbols in jargon (e.g. m^3 with L, mL) even without a factor-1 symbol
     for a_idx in 0..v.jargon.len() {
         let ae = v.jargon[a_idx]
-        if ae.unit.kind.is_one() || ae.unit.factor == Rat.one() || ae.symbol.contains("·") {
+        if ae.unit.kind().is_one() || ae.unit.factor() == Rat.one() || ae.symbol.contains("·") {
             continue
         }
-        if exact_log(10, ae.unit.factor).is_none() {
+        if exact_log(10, ae.unit.factor()).is_none() {
             continue
         }
         let exists = for nc in num_cands {
-            if nc.0 == ae.unit.kind && nc.1 == ae.unit.kind_tag {
+            if nc.0 == ae.unit.kind() && nc.1 == ae.unit.kind_tag() {
                 break true
             }
         } else {
             false
         }
         if !exists {
-            num_cands.push((ae.unit.kind.clone(), ae.unit.kind_tag.clone(), 0, a_idx + 10000))
+            num_cands.push((ae.unit.kind(), ae.unit.kind_tag(), 0, a_idx + 10000))
         }
     }
 
@@ -1235,8 +1235,8 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
     let b_cands: Vec<(str, u64)> = []
     for b_idx in 0..v.jargon.len() {
         let be = v.jargon[b_idx]
-        if be.unit.factor == Rat.one() {
-            if be.unit.kind.single_entry() is .Some(bse) {
+        if be.unit.factor() == Rat.one() {
+            if be.unit.kind().single_entry() is .Some(bse) {
                 if bse.1 == 1 {
                     b_cands.push((bse.0, b_idx))
                 }
@@ -1299,12 +1299,12 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
         if best_i == 1 {
             let dummy0 = Quantity.normal_of(ak.clone(), x.value())
             let dummy = Quantity {
-                unit: Unit { kind: dummy0.unit.kind, factor: dummy0.unit.factor, kind_tag: best_a_tag.clone() },
+                unit: Unit.from_parts(dummy0.unit.kind(), dummy0.unit.factor(), best_a_tag.clone()),
                 amount: dummy0.amount,
             }
             if compact_unit_with_prec(v, dummy, prec) is .Some(au) {
-                if au.factor != Rat.one() {
-                    let u_out = Unit { kind: k.clone(), factor: au.factor.clone() }
+                if au.factor() != Rat.one() {
+                    let u_out = Unit.make(k.clone(), au.factor())
                     if compose_compound_unit(v, u_out) is .Some(txt) {
                         return (u_out, .Some(txt))
                     }
@@ -1317,16 +1317,16 @@ priv fn resolve_compact_unit(v: Vocabulary, x: Quantity, prec: Option<Precision>
 
 priv fn encode_with_parts(v: Vocabulary, n: Notation, x: Quantity, compiled_tokens: Option<Map<Unit, str>>) -> str fails { Error } {
     // Enforce dimension exponent bound matching maximum_exponent (zero alloc)
-    if x.unit.kind.max_abs_exp() > n.read.maximum_exponent {
+    if x.unit.kind().max_abs_exp() > n.read.maximum_exponent {
         fail Error.new("out-of-range: dimension exponent exceeds maximum ${n.read.maximum_exponent}")
     }
-    let prec_for_k = n.precision_for(x.unit.kind)
+    let prec_for_k = n.precision_for(x.unit.kind())
     let (u, token): (Unit, Option<str>) = match n.unit {
         .AsIs => resolve_unit(v, x.unit, compiled_tokens)?,
         .Base => resolve_base_unit(v, x.unit, compiled_tokens)?,
         .Compact => resolve_compact_unit(v, x, prec_for_k, compiled_tokens)?,
         .Preferred(syms) => {
-            let kp = x.unit.kind.print()
+            let kp = x.unit.kind().print()
             let chosen: Option<(Unit, Option<str>)> = .None
             for pref in syms {
                 if pref.kind_key == kp {
@@ -1335,7 +1335,7 @@ priv fn encode_with_parts(v: Vocabulary, n: Notation, x: Quantity, compiled_toke
                         .None => v.parse_unit(pref.symbol),
                     }
                     if u_opt is .Some(pu) {
-                        if pu.kind == x.unit.kind && pu.kind_tag == x.unit.kind_tag {
+                        if pu.kind() == x.unit.kind() && pu.kind_tag() == x.unit.kind_tag() {
                             chosen = .Some((pu, .Some(pref.symbol.clone())))
                             break
                         }
@@ -1348,7 +1348,7 @@ priv fn encode_with_parts(v: Vocabulary, n: Notation, x: Quantity, compiled_toke
             }
         },
         .Ladder(entries) => {
-            let kp = x.unit.kind.print()
+            let kp = x.unit.kind().print()
             let chosen: Option<(Unit, Option<str>)> = .None
             for ent in entries {
                 if ent.kind_key == kp {
@@ -1359,7 +1359,7 @@ priv fn encode_with_parts(v: Vocabulary, n: Notation, x: Quantity, compiled_toke
                             .None => v.parse_unit(ent.symbols[0]),
                         }
                         match first_u {
-                            .Some(pu) => pu.kind_tag == x.unit.kind_tag,
+                            .Some(pu) => pu.kind_tag() == x.unit.kind_tag(),
                             .None => false,
                         }
                     } else {
@@ -1382,8 +1382,8 @@ priv fn encode_with_parts(v: Vocabulary, n: Notation, x: Quantity, compiled_toke
     if token.is_none() && !n.read.unitless {
         fail Error.new("unreadable: unitless quantities cannot be read back by this codec")
     }
-    let q = x.value().div(u.factor) ?? Rat.zero()
-    let prec = n.precision_for(u.kind)
+    let q = x.value().div(u.factor()) ?? Rat.zero()
+    let prec = n.precision_for(u.kind())
     let df = decimal_form(q)
     let (neg, mag) = if prec.is_none() && df.is_none() {
         if n.fractions {
@@ -1404,8 +1404,8 @@ priv fn encode_with_parts(v: Vocabulary, n: Notation, x: Quantity, compiled_toke
             }
         }
     }
-    if !n.precision_for(u.kind).is_none() {
-        let p = n.precision_for(u.kind) ?? Precision { scale: 0, mode: .HalfEven }
+    if !n.precision_for(u.kind()).is_none() {
+        let p = n.precision_for(u.kind()) ?? Precision { scale: 0, mode: .HalfEven }
         let _ = p
     }
     let text = match token {
@@ -1919,7 +1919,7 @@ priv fn lookup_unit(
 }
 
 priv fn with_decimals(val: Rat, u: Unit, n: Notation) -> Rat fails { Error } {
-    match n.precision_for(u.kind) {
+    match n.precision_for(u.kind()) {
         .None => val,
         .Some(p) => {
             if p.significant.is_some() || p.scale < 0 {
@@ -2095,11 +2095,11 @@ priv fn try_decode_ascii_fast(v: Vocabulary, n: Notation, text: str) -> Option<Q
     }
     // Check precision excess_decimals only if codec has precision
     if n.precision.is_some() || n.precision_by.len() > 0 {
-        if n.precision_for(unit_u.kind).is_some() {
+        if n.precision_for(unit_u.kind()).is_some() {
             return .None
         }
     }
-    if unit_u.kind.max_abs_exp() > n.read.maximum_exponent {
+    if unit_u.kind().max_abs_exp() > n.read.maximum_exponent {
         return .None
     }
     let signed_m = if neg { -mant } else { mant }
@@ -2189,11 +2189,11 @@ priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units
                 let .Some(found) = lookup_unit(v, r.any_case, r.space_product, compiled_units, ut_str) else {
                     fail Error.new("unknown unit $ut_str")
                 }
-                let uexp = abs_i64_to_u64(floor_log(10, found.factor) ?? 0)
+                let uexp = abs_i64_to_u64(floor_log(10, found.factor()) ?? 0)
                 if uexp > r.maximum_exponent {
                     let largest: u64 = 0
                     for e in v.jargon {
-                        let fl = abs_i64_to_u64(floor_log(10, e.unit.factor) ?? 0)
+                        let fl = abs_i64_to_u64(floor_log(10, e.unit.factor()) ?? 0)
                         if fl > largest {
                             largest = fl
                         }
@@ -2205,8 +2205,8 @@ priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units
                 }
                 found
             }
-            let w_factor = u.factor.div(Rat.from_bigint(move den)) ?? u.factor.clone()
-            let w = Unit { kind: u.kind, factor: w_factor }
+            let w_factor = u.factor().div(Rat.from_bigint(move den)) ?? u.factor()
+            let w = Unit.make(u.kind(), w_factor)
             let amt = if neg { num.neg() } else { move num }
             return Quantity.make(Decimal.from_bigint(move amt), move w)
         }
@@ -2260,8 +2260,8 @@ priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units
                     let .Some(found) = lookup_unit(v, r.any_case, r.space_product, compiled_units, u_str) else {
                         fail Error.new("unknown unit $u_str")
                     }
-                    let w_factor = found.factor.div(Rat.from_bigint(frac.1)) ?? found.factor.clone()
-                    let w = Unit { kind: found.kind, factor: w_factor, kind_tag: found.kind_tag }
+                    let w_factor = found.factor().div(Rat.from_bigint(frac.1)) ?? found.factor()
+                    let w = Unit.from_parts(found.kind(), w_factor, found.kind_tag())
                     let amt = if neg { frac.0.neg() } else { frac.0 }
                     return Quantity.make(Decimal.from_bigint(move amt), move w)
                 }
@@ -2332,12 +2332,12 @@ priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units
         let .Some(found) = lookup_unit(v, r.any_case, r.space_product, compiled_units, u_str) else {
             fail Error.new("unknown unit $u_str")
         }
-        if found.kind.max_abs_exp() > r.maximum_exponent {
+        if found.kind().max_abs_exp() > r.maximum_exponent {
             fail Error.new("the exponent exceeds the maximum of ${r.maximum_exponent}")
         }
         found
     }
-    let total = val.mul(u.factor)
+    let total = val.mul(u.factor())
     let last_unit = u.clone()
     if is_compound {
         let idx: u64 = 1
@@ -2350,24 +2350,24 @@ priv fn decode_inner_parts(v: Vocabulary, n: Notation, text: str, compiled_units
             let .Some(w) = lookup_unit(v, r.any_case, r.space_product, compiled_units, b_str) else {
                 fail Error.new("unknown unit $b_str")
             }
-            if w.kind != u.kind {
+            if w.kind() != u.kind() {
                 fail Error.new("compound units of different dimensions")
             }
-            if !(w.factor < last_unit.factor) {
+            if !(w.factor() < last_unit.factor()) {
                 fail Error.new("compound units not decreasing")
             }
-            if x_val.mul(w.factor) >= last_unit.factor {
+            if x_val.mul(w.factor()) >= last_unit.factor() {
                 fail Error.new("compound units not decreasing")
             }
-            total = total.add(x_val.mul(w.factor))
+            total = total.add(x_val.mul(w.factor()))
             last_unit = w
             idx = idx + 2
         }
     }
     let out_unit = u.clone()
-    let amount = total.div(out_unit.factor) ?? Rat.zero()
+    let amount = total.div(out_unit.factor()) ?? Rat.zero()
     if !is_decimal(amount) && r.compound && words.len() > 1 {
-        let alt = total.div(last_unit.factor) ?? Rat.zero()
+        let alt = total.div(last_unit.factor()) ?? Rat.zero()
         if is_decimal(alt) {
             out_unit = last_unit
             amount = alt
@@ -2731,10 +2731,10 @@ pub fn Codec.decode(c: Codec, text: str) -> Quantity fails { Error } {
 /// Read a quantity and verify it has kind `k`.
 pub fn Codec.decode_as(c: Codec, k: Kind, text: str) -> Quantity fails { Error } {
     let q = c.decode(text)?
-    if q.unit.kind == k {
+    if q.unit.kind() == k {
         q
     } else {
-        fail Error.new("Invalid Quantity: a ${q.unit.kind.print()}, not a ${k.print()} in \"$text\"")
+        fail Error.new("Invalid Quantity: a ${q.unit.kind().print()}, not a ${k.print()} in \"$text\"")
     }
 }
 
@@ -2808,12 +2808,13 @@ pub fn Codec.compile(c: Codec) -> Compiled {
         }
         if !tokens.contains(e.unit) {
             if token_of(v, e.unit) is .Some(t) {
-                if e.unit.kind.is_packed() && e.unit.kind.packed != 0 &&
-                    e.unit.factor.num.is_one() && e.unit.factor.den.is_one() && e.unit.kind_tag.is_none() {
-                    let bslot = compiled_sym_slot(e.unit.kind.packed)
-                    if base_kind_keys[bslot] == 0 {
-                        base_kind_keys[bslot] = e.unit.kind.packed
-                        base_kind_toks[bslot] = t.clone()
+                if e.unit is .Pow10 { kind, exp: 0 } {
+                    if kind != 0 {
+                        let bslot = compiled_sym_slot(kind)
+                        if base_kind_keys[bslot] == 0 {
+                            base_kind_keys[bslot] = kind
+                            base_kind_toks[bslot] = t.clone()
+                        }
                     }
                 }
                 tokens.insert(e.unit.clone(), t)
@@ -2822,22 +2823,22 @@ pub fn Codec.compile(c: Codec) -> Compiled {
     }
     // Pre-build sorted power-of-ten compact ladders for untagged kinds
     for e in v.jargon {
-        if e.unit.kind_tag.is_some() || power_of_ten(e.unit.factor).is_none() {
+        if e.unit.kind_tag().is_some() || power_of_ten(e.unit.factor()).is_none() {
             continue
         }
-        if compact_ladders.contains(e.unit.kind) {
+        if compact_ladders.contains(e.unit.kind()) {
             continue
         }
-        let k = e.unit.kind.clone()
+        let k = e.unit.kind()
         let ladder: Vec<(Unit, str)> = []
         let has_base = false
         for e2 in v.jargon {
-            if e2.unit.kind == k && e2.unit.kind_tag.is_none() && power_of_ten(e2.unit.factor).is_some() {
+            if e2.unit.kind() == k && e2.unit.kind_tag().is_none() && power_of_ten(e2.unit.factor()).is_some() {
                 let dup = for item in ladder {
-                    if item.0.factor == e2.unit.factor { break true }
+                    if item.0.factor() == e2.unit.factor() { break true }
                 } else { false }
                 if !dup {
-                    if e2.unit.factor == Rat.one() { has_base = true }
+                    if e2.unit.factor() == Rat.one() { has_base = true }
                     let tok = token_of(v, e2.unit) ?? e2.symbol.clone()
                     ladder.push((e2.unit.clone(), tok))
                 }
@@ -2848,7 +2849,7 @@ pub fn Codec.compile(c: Codec) -> Compiled {
             let tok = token_of(v, bu) ?? k.print()
             ladder.push((bu, tok))
         }
-        ladder.sort_by { (a: (Unit, str), b: (Unit, str)) -> Ordering => a.0.factor.cmp(b.0.factor) }
+        ladder.sort_by { (a: (Unit, str), b: (Unit, str)) -> Ordering => a.0.factor().cmp(b.0.factor()) }
         let _ = compact_ladders.insert(k, ladder)
     }
     Compiled { codec: c.clone(), units, tokens, compact_ladders, short_keys, short_units, fast_decode_ok: fast_ok, base_kind_keys, base_kind_toks }
@@ -2889,14 +2890,15 @@ priv fn format_quantity_single_buf(n: Notation, df: (BigInt, u64), tok: str) -> 
 pub fn Compiled.encode_into(c: Compiled, x: Quantity, mut out: std.bytes.Bytes) fails { Error } {
     let n = c.codec.style
     if n.unit is .AsIs && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
-        // Ultra-fast direct-mapped lookup for base packed SI units + small decimal amounts (zero HashMap, zero strip25!)
-        if x.unit.kind.is_packed() && x.unit.kind.packed != 0 &&
-            x.unit.factor.num.is_one() && x.unit.factor.den.is_one() && x.unit.kind_tag.is_none() {
-            let bslot = compiled_sym_slot(x.unit.kind.packed)
-            if c.base_kind_keys[bslot] == x.unit.kind.packed {
-                let tok = c.base_kind_toks[bslot]
-                format_quantity_into_buf(n, x.amount.form(), tok, mut out)
-                return
+        // Ultra-fast direct-mapped lookup for base packed SI units (zero HashMap, zero Rat!)
+        if x.unit is .Pow10 { kind, exp: 0 } {
+            if kind != 0 {
+                let bslot = compiled_sym_slot(kind)
+                if c.base_kind_keys[bslot] == kind {
+                    let tok = c.base_kind_toks[bslot]
+                    format_quantity_into_buf(n, x.amount.form(), tok, mut out)
+                    return
+                }
             }
         }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
@@ -2912,12 +2914,13 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
     let n = c.codec.style
     // Single-buffer O(1) fast path for Compiled .AsIs when precision is None
     if n.unit is .AsIs && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
-        if x.unit.kind.is_packed() && x.unit.kind.packed != 0 &&
-            x.unit.factor.num.is_one() && x.unit.factor.den.is_one() && x.unit.kind_tag.is_none() {
-            let bslot = compiled_sym_slot(x.unit.kind.packed)
-            if c.base_kind_keys[bslot] == x.unit.kind.packed {
-                let tok = c.base_kind_toks[bslot]
-                return format_quantity_single_buf(n, x.amount.form(), tok)
+        if x.unit is .Pow10 { kind, exp: 0 } {
+            if kind != 0 {
+                let bslot = compiled_sym_slot(kind)
+                if c.base_kind_keys[bslot] == kind {
+                    let tok = c.base_kind_toks[bslot]
+                    return format_quantity_single_buf(n, x.amount.form(), tok)
+                }
             }
         }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
@@ -2926,13 +2929,13 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
     }
     // Single-buffer fast path for Compiled .Compact on untagged quantities with borrowed pre-sorted ladder
     if n.unit is .Compact {
-        if x.unit.kind_tag.is_none() && n.precision.is_none() && n.precision_by.len() == 0 && n.read.unitless {
-            if (try c.compact_ladders.get(x.unit.kind)) is .Ok(ladder) {
+        if x.unit.kind_tag().is_none() && n.precision.is_none() && n.precision_by.len() == 0 && n.read.unitless {
+            if (try c.compact_ladders.get(x.unit.kind())) is .Ok(ladder) {
                 let xv = x.value()
                 let chosen_idx: Option<u64> = .None
                 if xv.is_zero() {
                     for i in 0..ladder.len() {
-                        if ladder[i].0.factor.num.is_one() && ladder[i].0.factor.den.is_one() {
+                        if ladder[i].0.factor().num.is_one() && ladder[i].0.factor().den.is_one() {
                             chosen_idx = .Some(i)
                             break
                         }
@@ -2940,7 +2943,7 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
                 } else {
                     let mag = xv.abs()
                     for i in 0..ladder.len() {
-                        if ladder[i].0.factor <= mag {
+                        if ladder[i].0.factor() <= mag {
                             chosen_idx = .Some(i)
                         } else {
                             break
@@ -2948,7 +2951,7 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
                     }
                     if chosen_idx.is_none() {
                         for i in 0..ladder.len() {
-                            if ladder[i].0.factor.num.is_one() && ladder[i].0.factor.den.is_one() {
+                            if ladder[i].0.factor().num.is_one() && ladder[i].0.factor().den.is_one() {
                                 chosen_idx = .Some(i)
                                 break
                             }
@@ -2958,10 +2961,10 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
                 if chosen_idx is .Some(ci) {
                     let u = ladder[ci].0
                     let tok = ladder[ci].1
-                    let q = if u.factor.num.is_one() && u.factor.den.is_one() {
+                    let q = if u.factor().num.is_one() && u.factor().den.is_one() {
                         xv
                     } else {
-                        xv.div(u.factor) ?? Rat.zero()
+                        xv.div(u.factor()) ?? Rat.zero()
                     }
                     if decimal_form(q) is .Some(df) {
                         return format_quantity_single_buf(n, df, tok)

@@ -38,7 +38,7 @@ test "series overflow exact sum and dot" {
 }
 
 test "series add sub scale convert and push" {
-    let km = quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64(1000) }
+    let km = quantity.Unit.make(quantity.Kind.base("m"), quantity.Rat.from_i64(1000))
     let m = quantity.Unit.base(quantity.Kind.base("m"))
 
     let a = QuantitySeries.new(km.clone(), -3) // 0.001 km = 1 m
@@ -99,7 +99,7 @@ test "compact series i32 and parallel sum" {
 
 test "adaptive block64 series homogeneous and sparse mixed-unit/scale/bigint outliers" {
     let m = quantity.Unit.base(quantity.Kind.base("m"))
-    let ft = quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64_pair(3048, 10000)? }
+    let ft = quantity.Unit.make(quantity.Kind.base("m"), quantity.Rat.from_i64_pair(3048, 10000)?)
     let s = AdaptiveSeries.new(m.clone(), -2)
     // 100 homogeneous entries of 1.00 m -> 100 m (spans 2 blocks, escape_mask == 0 on block 0)
     for _ in 0..100 {
@@ -125,7 +125,7 @@ test "adaptive block64 series homogeneous and sparse mixed-unit/scale/bigint out
     for _ in 0..70000 {
         big.push_mantissa(100) // 1.00 m each -> 70,000 m
     }
-    big.push(quantity.Quantity.make(quantity.Decimal.from_i64(1), quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64_pair(3048, 10000)? }))
+    big.push(quantity.Quantity.make(quantity.Decimal.from_i64(1), quantity.Unit.make(quantity.Kind.base("m"), quantity.Rat.from_i64_pair(3048, 10000)?)))
     provide { std.tasks.PoolTasks } {
         let ptot = big.sum_par()?
         assert ptot.amount.to_str() == "70000.3048"
