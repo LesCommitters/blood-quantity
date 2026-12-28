@@ -33,7 +33,7 @@ Part of the [LesCommitters](https://github.com/LesCommitters) exact-quantity fam
   - `UnitRegistry.encode_into` (Jeaiii, zero alloc): **`4.12 ns/op`** (~**243M ops/s**, **42.5×** vs `175 ns` codec baseline)
   - `UnitRegistry.decode` (packed-`u64` cache, zero alloc): **`5.53 ns/op`** (~**181M ops/s**, **31.7×** vs `175 ns` codec baseline)
   - `Rat` `add`/`mul`/`round_rat`: **`8.62 ns/op`** (~**116M ops/s**)
-  - `Quantity.add` (arbitrary-precision): **`31.4 ns/op`** (~31.9M ops/s)
+  - `Quantity.add` (arbitrary-precision): **`14.9 ns/op`** (~**67M ops/s**)
   - Full 109,947-case conformance suite (`40.2 MB` JSONL): **`109,947 / 109,947`** passed, **`48.8 MB`** peak memory footprint.
 
 ## `quantity-spec` Conformance

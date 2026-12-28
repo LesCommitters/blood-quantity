@@ -46,6 +46,21 @@ pub fn Unit.decimal(move kind: Kind, s: i64) -> Unit {
     Unit { kind, factor: Rat.pow10(s) }
 }
 
+/// Zero-allocation fast clone of Unit when SI-packed, small-factor, and untagged (skips 3 Vec.clone calls).
+pub fn Unit.fast_clone(u: Unit) -> Unit {
+    if u.kind.is_packed() && u.factor.num.limbs.len() == 0 && u.factor.den.limbs.len() == 0 && u.kind_tag.is_none() {
+        return Unit {
+            kind: Kind { packed: u.kind.packed, entries: [] },
+            factor: Rat {
+                num: BigInt { small: u.factor.num.small, limbs: [] },
+                den: BigInt { small: u.factor.den.small, limbs: [] },
+            },
+            kind_tag: .None,
+        }
+    }
+    u.clone()
+}
+
 /// Dimensionless unit 1.
 pub fn Unit.one() -> Unit {
     Unit.base(Kind.one())

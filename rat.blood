@@ -57,12 +57,16 @@ pub fn Rat.is_neg(r: Rat) -> bool {
     r.num.is_neg()
 }
 
+pub fn Rat.fast_clone(r: Rat) -> Rat {
+    Rat { num: r.num.fast_clone(), den: r.den.fast_clone() }
+}
+
 pub fn Rat.neg(r: Rat) -> Rat {
-    Rat { num: r.num.neg(), den: r.den.clone() }
+    Rat { num: r.num.neg(), den: r.den.fast_clone() }
 }
 
 pub fn Rat.abs(r: Rat) -> Rat {
-    Rat { num: r.num.abs(), den: r.den.clone() }
+    Rat { num: r.num.abs(), den: r.den.fast_clone() }
 }
 
 pub fn Rat.inv(r: Rat) -> Rat fails { Undefined } {
@@ -72,7 +76,7 @@ pub fn Rat.inv(r: Rat) -> Rat fails { Undefined } {
     if r.num.is_neg() {
         Rat { num: r.den.neg(), den: r.num.neg() }
     } else {
-        Rat { num: r.den.clone(), den: r.num.clone() }
+        Rat { num: r.den.fast_clone(), den: r.num.fast_clone() }
     }
 }
 
@@ -100,10 +104,10 @@ priv const RAT_SMALL_ADD: i64 = 1000000000000000000 // 10^18
 
 pub fn Rat.add(a: Rat, b: Rat) -> Rat {
     if a.num.is_zero() {
-        return b.clone()
+        return b.fast_clone()
     }
     if b.num.is_zero() {
-        return a.clone()
+        return a.fast_clone()
     }
     // Zero-alloc pure i64 register fast path for small rationals
     if a.num.limbs.len() == 0 && a.den.limbs.len() == 0 && b.num.limbs.len() == 0 && b.den.limbs.len() == 0 {

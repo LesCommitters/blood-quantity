@@ -17,10 +17,15 @@ pub fn Quantity.zero(move unit: Unit) -> Quantity {
     Quantity { unit, amount: Decimal.zero() }
 }
 
+/// Zero-allocation fast clone when unit is packed/small/untagged and amount is small.
+pub fn Quantity.fast_clone(q: Quantity) -> Quantity {
+    Quantity { unit: q.unit.fast_clone(), amount: Decimal { val: q.amount.val.fast_clone() } }
+}
+
 /// Exact value in the kind's base unit: amount * unit.factor (fast path when factor == 1).
 pub fn Quantity.value(q: Quantity) -> Rat {
     if q.unit.factor.num.is_one() && q.unit.factor.den.is_one() {
-        return q.amount.val.clone()
+        return q.amount.val.fast_clone()
     }
     q.amount.val.mul(q.unit.factor)
 }
@@ -38,7 +43,7 @@ pub fn Quantity.has_kind(q: Quantity, k: Kind) -> bool {
 /// Construct a quantity of an exact value in a unit (fails with NonTerminating if value / factor is not decimal).
 pub fn Quantity.of_value(move unit: Unit, v: Rat) -> Quantity fails { Undefined } {
     if unit.factor.num.is_one() && unit.factor.den.is_one() {
-        let amt = Decimal.from_rat(v.clone())?
+        let amt = Decimal.from_rat(v.fast_clone())?
         return Quantity { unit, amount: amt }
     }
     let amt_rat = v.div(unit.factor)?
@@ -109,22 +114,22 @@ pub fn Quantity.compare_same(x: Quantity, y: Quantity) -> Ordering fails { Undef
 
 pub fn Quantity.min(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
     if x.unit == y.unit {
-        return if x.amount.val <= y.amount.val { x.clone() } else { y.clone() }
+        return if x.amount.val <= y.amount.val { x.fast_clone() } else { y.fast_clone() }
     }
     if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
-    if x.value() <= y.value() { x.clone() } else { y.clone() }
+    if x.value() <= y.value() { x.fast_clone() } else { y.fast_clone() }
 }
 
 pub fn Quantity.max(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
     if x.unit == y.unit {
-        return if y.amount.val <= x.amount.val { x.clone() } else { y.clone() }
+        return if y.amount.val <= x.amount.val { x.fast_clone() } else { y.fast_clone() }
     }
     if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
-    if y.value() <= x.value() { x.clone() } else { y.clone() }
+    if y.value() <= x.value() { x.fast_clone() } else { y.fast_clone() }
 }
 
 pub fn Quantity.clamp(x: Quantity, lo: Quantity, hi: Quantity) -> Quantity fails { Undefined } {
@@ -149,12 +154,12 @@ pub fn Quantity.between(x: Quantity, lo: Quantity, hi: Quantity) -> bool fails {
 /// Fails with KindMismatch if kinds differ, or NonTerminating if the converted amount is not decimal.
 pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
     if q.unit == u {
-        return q.clone()
+        return q.fast_clone()
     }
     if !q.unit.same_kind(u) {
         fail .KindMismatch
     }
-    Quantity.of_value(u.clone(), q.value())?
+    Quantity.of_value(u.fast_clone(), q.value())?
 }
 
 /// Convert into another unit of the same kind, rounding the amount to `scale` decimals by `mode`.
@@ -174,7 +179,7 @@ pub fn Quantity.convert_rounded(q: Quantity, u: Unit, scale: u64, mode: Rounding
 /// - else a unit whose factor is gcd_factor(x.factor, y.factor).
 pub fn common_unit(x: Unit, y: Unit) -> Unit fails { Undefined } {
     if x == y {
-        return x.clone()
+        return x.fast_clone()
     }
     if !x.same_kind(y) {
         fail .KindMismatch
@@ -203,7 +208,7 @@ pub fn common_unit(x: Unit, y: Unit) -> Unit fails { Undefined } {
 /// Exact sum in the common unit (zero-overhead same-unit fast path).
 pub fn Quantity.add(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
     if x.unit == y.unit {
-        return Quantity { unit: x.unit.clone(), amount: Decimal { val: x.amount.val.add(y.amount.val) } }
+        return Quantity { unit: x.unit.fast_clone(), amount: Decimal { val: x.amount.val.add(y.amount.val) } }
     }
     let c = common_unit(x.unit, y.unit)?
     Quantity.of_value(move c, x.value().add(y.value()))?
@@ -223,13 +228,13 @@ pub fn Quantity.add_assign(mut x: Quantity, y: Quantity) fails { Undefined } {
 
 /// Exact negation.
 pub fn Quantity.neg(x: Quantity) -> Quantity {
-    Quantity { unit: x.unit.clone(), amount: x.amount.neg() }
+    Quantity { unit: x.unit.fast_clone(), amount: x.amount.neg() }
 }
 
 /// Exact difference in the common unit (zero-overhead same-unit fast path).
 pub fn Quantity.sub(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
     if x.unit == y.unit {
-        return Quantity { unit: x.unit.clone(), amount: Decimal { val: x.amount.val.sub(y.amount.val) } }
+        return Quantity { unit: x.unit.fast_clone(), amount: Decimal { val: x.amount.val.sub(y.amount.val) } }
     }
     let c = common_unit(x.unit, y.unit)?
     Quantity.of_value(move c, x.value().sub(y.value()))?
@@ -253,7 +258,7 @@ pub fn Quantity.times_i64_assign(mut x: Quantity, n: i64) {
 }
 
 pub fn Quantity.abs(x: Quantity) -> Quantity {
-    if x.amount.is_neg() { x.neg() } else { x.clone() }
+    if x.amount.is_neg() { x.neg() } else { x.fast_clone() }
 }
 
 pub fn Quantity.sign(x: Quantity) -> i64 {

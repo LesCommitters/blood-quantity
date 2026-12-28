@@ -104,6 +104,15 @@ pub fn BigInt.is_one(x: BigInt) -> bool {
     x.limbs.len() == 0 && x.small == 1
 }
 
+/// Zero-allocation fast clone of BigInt when in small-int mode (skips Vec.clone).
+pub fn BigInt.fast_clone(x: BigInt) -> BigInt {
+    if x.limbs.len() == 0 {
+        make_small(x.small)
+    } else {
+        x.clone()
+    }
+}
+
 pub fn BigInt.neg(x: BigInt) -> BigInt {
     if x.limbs.len() == 0 {
         make_small(-x.small)
