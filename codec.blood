@@ -2931,12 +2931,34 @@ pub fn Compiled.encode_into(c: Compiled, x: Quantity, mut out: std.bytes.Bytes) 
 pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
     let n = c.codec.style
     // Single-buffer O(1) fast path for Compiled .AsIs when precision is None
-    if n.unit is .AsIs {
-        if n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
-            if (try c.tokens.get(x.unit)) is .Ok(tok) {
-                if decimal_form(x.amount.val) is .Some(df) {
+    if n.unit is .AsIs && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
+        if x.unit.kind.is_packed() && x.unit.kind.packed != 0 &&
+            x.unit.factor.num.is_one() && x.unit.factor.den.is_one() && x.unit.kind_tag.is_none() {
+            let bslot = compiled_sym_slot(x.unit.kind.packed)
+            if c.base_kind_keys[bslot] == x.unit.kind.packed {
+                let tok = c.base_kind_toks[bslot]
+                let r = x.amount.val
+                if r.num.limbs.len() == 0 && r.den.limbs.len() == 0 && r.den.small <= 100 && (100 % r.den.small == 0) &&
+                    r.num.small > -90000000000000000 && r.num.small < 90000000000000000 {
+                    let num = r.num.small
+                    let den = r.den.small
+                    let (m, frac): (i64, u64) = if den == 1 {
+                        (num, 0)
+                    } else if 10 % den == 0 {
+                        (num * (10 / den), 1)
+                    } else {
+                        (num * (100 / den), 2)
+                    }
+                    return format_quantity_single_buf(n, (BigInt.from_i64(m), frac), tok)
+                }
+                if decimal_form(r) is .Some(df) {
                     return format_quantity_single_buf(n, df, tok)
                 }
+            }
+        }
+        if (try c.tokens.get(x.unit)) is .Ok(tok) {
+            if decimal_form(x.amount.val) is .Some(df) {
+                return format_quantity_single_buf(n, df, tok)
             }
         }
     }
