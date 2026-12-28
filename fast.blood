@@ -430,11 +430,11 @@ pub struct UnitMeta {
     pub symbol: str,
     pub kind_id: u32,
     pub dec_exp: Option<i32>,
-    pub e2: i32,
-    pub e5: i32,
-    pub core_num: i64,
-    pub core_den: i64,
-    pub has_factor25: bool,
+    priv e2: i32,
+    priv e5: i32,
+    priv core_num: i64,
+    priv core_den: i64,
+    priv has_factor25: bool,
 }
 
 priv fn fast_gcd_i64(a: i64, b: i64) -> i64 {

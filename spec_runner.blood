@@ -1116,7 +1116,35 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 let .Some(target) = parse_spec_unit(v, us) else {
                     return .Reason("unsupported")
                 }
-                return match try q.convert(target) {
+                let res = try q.convert(target)
+                // Differential-check UnitRegistry 2-5/core FastQuantity.convert against Spec core
+                let reg = quantity.UnitRegistry.new()
+                if reg.from_quantity(q) is .Some(fq) {
+                    let tid = reg.register("", target)
+                    match try reg.convert(fq, tid) {
+                        .Ok(fconv) => {
+                            if res is .Ok(conv) {
+                                if reg.to_quantity(fconv) != conv {
+                                    return .Reason("fast-convert-mismatch")
+                                }
+                            } else {
+                                return .Reason("fast-convert-mismatch")
+                            }
+                        },
+                        .Err(.NonTerminating) => {
+                            if !(res is .Err(.NonTerminating)) {
+                                return .Reason("fast-convert-mismatch")
+                            }
+                        },
+                        .Err(.KindMismatch) => {
+                            if !(res is .Err(.KindMismatch)) {
+                                return .Reason("fast-convert-mismatch")
+                            }
+                        },
+                        .Err(_) => {},
+                    }
+                }
+                return match res {
                     .Ok(conv) => .Value(conv),
                     .Err(u) => .Reason(reason_of_undefined(u)),
                 }
@@ -1440,6 +1468,19 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 .Ok(q) => q,
                 .Err(u) => return .Reason(reason_of_undefined(u)),
             }
+        }
+        // Differential-check Block64 AdaptiveSeries.sum against Spec core on every sumAll case
+        let adap = quantity.AdaptiveSeries.new(args[0].unit.clone(), -2)
+        for i in 0..args.len() {
+            adap.push(args[i].clone())
+        }
+        match try adap.sum() {
+            .Ok(asum) => {
+                if asum != acc {
+                    return .Reason("adaptive-series-mismatch")
+                }
+            },
+            .Err(_) => return .Reason("adaptive-series-mismatch"),
         }
         return .Value(acc)
     }
