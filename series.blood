@@ -420,8 +420,8 @@ pub fn QuantitySeries.to_quantities(s: QuantitySeries) -> Vec<Quantity> {
 /// whose scaled mantissas fit in `i32` (e.g. prices up to ±$21,474,836.47 at scale -2, sensor readings, weights).
 ///
 /// Memory footprint: **4 bytes per quantity** — **58× smaller** than original 232B `Quantity` (16 per 64B cache line).
-/// Exact `sum()` widens directly into `i64` with 4-way unrolled NEON SIMD — **zero overflow checks needed**
-/// for up to 4 billion elements!
+/// Exact `sum()` widens directly into `i64` with 4-way unrolled NEON `saddl` SIMD — **zero overflow checks needed**
+/// for up to 4.29 billion elements!
 pub struct CompactSeries {
     pub unit: Unit,
     pub scale: i64,
@@ -454,30 +454,36 @@ pub fn CompactSeries.get(s: CompactSeries, idx: u64) -> Option<Quantity> {
     })
 }
 
-/// 100% exact sum using 4-way unrolled widening `i32 -> i64` accumulation (zero overflow up to 4.29B elements!).
+/// Flat 4-way unrolled widening `i32 -> i64` helper (auto-vectorizes to ARM64 NEON `saddl`).
+priv fn compact_sum_range(m: [i32], start: u64, end: u64) -> i64 {
+    let a0: i64 = 0
+    let a1: i64 = 0
+    let a2: i64 = 0
+    let a3: i64 = 0
+    let i = start
+    let limit = i + ((end - i) & (std.u64.MAX ^ 3u64))
+    while i < limit {
+        a0 = a0 + m[i].to_i64()
+        a1 = a1 + m[i + 1].to_i64()
+        a2 = a2 + m[i + 2].to_i64()
+        a3 = a3 + m[i + 3].to_i64()
+        i = i + 4
+    }
+    let total = (a0 + a1) + (a2 + a3)
+    while i < end {
+        total = total + m[i].to_i64()
+        i = i + 1
+    }
+    total
+}
+
+/// 100% exact sum using 4-way unrolled widening `i32 -> i64` NEON SIMD (zero overflow up to 4.29B elements!).
 pub fn CompactSeries.sum(s: CompactSeries) -> Quantity {
     let n = s.mantissas.len()
     if n == 0 {
         return Quantity.zero(s.unit.clone())
     }
-    let a0: i64 = 0
-    let a1: i64 = 0
-    let a2: i64 = 0
-    let a3: i64 = 0
-    let i: u64 = 0
-    let limit = n & (std.u64.MAX ^ 3u64)
-    while i < limit {
-        a0 = a0 + s.mantissas[i].to_i64()
-        a1 = a1 + s.mantissas[i + 1].to_i64()
-        a2 = a2 + s.mantissas[i + 2].to_i64()
-        a3 = a3 + s.mantissas[i + 3].to_i64()
-        i = i + 4
-    }
-    let total = (a0 + a1) + (a2 + a3)
-    while i < n {
-        total = total + s.mantissas[i].to_i64()
-        i = i + 1
-    }
+    let total = compact_sum_range(s.mantissas.view_of(), 0, n)
     Quantity { unit: s.unit.clone(), amount: Decimal.make_i64(total, s.scale) }
 }
 
@@ -562,26 +568,7 @@ pub fn CompactSeries.sum_par(s: CompactSeries) -> Quantity needs { std.tasks.Tas
         start = end
     }
     let partials = std.tasks.par_map(ranges.view_of(), |rng| {
-        let a0: i64 = 0
-        let a1: i64 = 0
-        let a2: i64 = 0
-        let a3: i64 = 0
-        let i = rng.0
-        let end = rng.1
-        let limit = i + ((end - i) & (std.u64.MAX ^ 3u64))
-        while i < limit {
-            a0 = a0 + s.mantissas[i].to_i64()
-            a1 = a1 + s.mantissas[i + 1].to_i64()
-            a2 = a2 + s.mantissas[i + 2].to_i64()
-            a3 = a3 + s.mantissas[i + 3].to_i64()
-            i = i + 4
-        }
-        let acc = (a0 + a1) + (a2 + a3)
-        while i < end {
-            acc = acc + s.mantissas[i].to_i64()
-            i = i + 1
-        }
-        acc
+        compact_sum_range(s.mantissas.view_of(), rng.0, rng.1)
     })
     let total: i64 = 0
     for p in partials {

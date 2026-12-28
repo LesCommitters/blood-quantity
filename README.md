@@ -11,7 +11,9 @@ Part of the [LesCommitters](https://github.com/LesCommitters) exact-quantity fam
 - **Kinds (Dimensions)** ([kind.blood](kind.blood), [tree.blood](tree.blood)): canonical exponent maps over named dimensions (`kg·m·s^-2`, `1`), linear merge, cached hashes, total order, `Interner`, `ProductCache`, and kind trees (`Tree`, `child_kind`, `restrict`, `drop`, `flows_by`, `root`).
 - **Units & Vocabularies** ([unit.blood](unit.blood), [vocabulary.blood](vocabulary.blood)): exact rational factors, VIM 1.2 kinds of quantity (`Sv` vs `Gy`, `Bq` vs `Hz`, `J` vs `N·m`, `lm` vs `cd`), unit expression parser (`·`, `*`, `/`, `^`, Unicode superscripts, parenthesized denominators, `µ`/`μ` equivalence), checked vocabularies, conflict-refusing `merge`.
 - **Quantities** ([quantity.blood](quantity.blood), [share.blood](share.blood)): value-based equivalence and hashing across units (`1 km == 1000 m`), mixed-unit exact sums via `common_unit`, in-place mutating ops (`add_assign`, `sub_assign`, `times_i64_assign`), G₁-equivariant `divide` and `pow`, 11 explicit `RoundingMode`s (including `Unnecessary`), `round`/`floor`/`ceil`/`truncate`, `divide_and_remainder_with` (`Truncated`, `Floored`, `Euclidean`), `decompose`, largest-remainder `allocate` & `split`, `partition`, `prorate`, `is_multiple_of`, `equals_within`, `equals_within_relative_with` (`Approximately`, `Essentially`), `sum_in`, `sum_all`, `product_all`, `sum_by_kind`, `normalize`, `define_unit`.
-- **16-Byte `Copy` Fast Quantities** ([fast.blood](fast.blood)): `FastQuantity` (`mantissa: i64`, `scale: i32`, `unit_id: u32`) + `UnitRegistry` — **16 bytes** (**14.5× smaller** than original `Quantity`, 4 per 64B cache line), zero heap allocations, zero GCD, O(1) decimal mixed-unit arithmetic (`km + m`), cached unit multiplication, `sum_slice`, division-free Jeaiii `encode_into`, packed-`u64` zero-hash `decode`, and lossless promotion to arbitrary-precision `Quantity`.
+- **Compact `Copy` Fast Quantities** ([fast.blood](fast.blood)):
+  - `TinyQuantity`: **8 bytes** (`raw: i64` bit-packed 48-bit signed mantissa + 6-bit scale + 10-bit `unit_id` — **29× smaller** than original `Quantity`, 1 single CPU register) with **zero-unpacking** `add_same`, `cmp_same`, and `sum_slice`.
+  - `FastQuantity` (`mantissa: i64`, `scale: i32`, `unit_id: u32`, **16 bytes**) + `UnitRegistry`: zero heap allocations, zero GCD, O(1) decimal mixed-unit arithmetic (`km + m`), cached unit multiplication, `sum_slice`, division-free Jeaiii `encode_into`, packed-`u64` zero-hash `decode`, and lossless promotion to arbitrary-precision `Quantity`.
 - **Columnar Bulk Series** ([series.blood](series.blood)): `QuantitySeries` (`i64`, **8 bytes/quantity** — **29× less memory**) and `CompactSeries` (`i32`, **4 bytes/quantity** — **58× less memory**, 16 per 64B cache line) with 4-way unrolled branchless SIMD-friendly reductions, multi-core `sum_par`, and 100% exact overflow-safe `sum`, `dot_i64`, `min`, `max`, `mean_rounded`, `add_series`, `sub_series`, `scale_i64_in_place`, and bulk `convert`.
 - **Points on affine scales** ([point.blood](point.blood)): `Scale`, `Point` (`absolute`, `difference`, `translate`, `convert`, `convert_rounded`, `format`).
 - **SI, Currencies & Defining Constants** ([si.blood](si.blood)): SI vocabulary, 2019 BIPM defining constants (`[h]`, `[e]`, `[k]`, `[N_A]`, `[c]`, `[Δν_Cs]`, `[K_cd]`, `eV`), ISO 4217 currency bases, temperature scales (`kelvin`, `celsius`, `fahrenheit`, `rankine`), exact nanosecond conversions.
@@ -20,19 +22,18 @@ Part of the [LesCommitters](https://github.com/LesCommitters) exact-quantity fam
 
 ## Performance & Memory Architecture
 
-- **Compact inline representations**: 32-byte `BigInt` (zero-alloc inline `i64` for `|x| < 10^18`, Knuth Algorithm D division, Lehmer 2×2 GCD, Karatsuba multiplication, SWAR 8-digit ASCII parsing, `DIGITS2` stack-buffer formatting); 32-byte `Kind` (64-bit bit-packed SI dimensions with zero heap allocations); 64-byte `Rat`/`Decimal` with hardware-CTZ `strip25` and pure-register `i64` arithmetic; 192-byte `Quantity`; **16-byte `Copy` `FastQuantity`**; **8-byte/element `QuantitySeries`**; **4-byte/element `CompactSeries`**.
+- **Compact inline representations**: 32-byte `BigInt` (zero-alloc inline `i64` for `|x| < 10^18`, Knuth Algorithm D division, Lehmer 2×2 GCD, Karatsuba multiplication, SWAR 8-digit ASCII parsing, `DIGITS2` stack-buffer formatting); 32-byte `Kind` (64-bit bit-packed SI dimensions with zero heap allocations); 64-byte `Rat`/`Decimal` with divisibility fast paths, hardware-CTZ `strip25`, and pure-register `i64` arithmetic; 192-byte `Quantity`; **16-byte `Copy` `FastQuantity`**; **8-byte single-register `TinyQuantity`**; **8-byte/element `QuantitySeries`**; **4-byte/element `CompactSeries`**.
 - **Zero-allocation & hardware-ceiling hot paths**: hardware-CTZ `Decimal.make_i64` power-of-2/5 reduction, division-free Jeaiii `UnitRegistry.encode_into`, packed-`u64` zero-hash `UnitRegistry.decode`, zero-alloc `Compiled.encode_into`, and in-place `Quantity.add_assign` / `sub_assign` / `times_i64_assign`.
-- **Measured library throughput** (`--release`, Apple Silicon):
-  - `CompactSeries.sum_par` (12T, 10M × 4B, exact): **`0.034 ns/op`** (~**29B ops/s**, **1,160×+** vs scalar `Quantity.add`, **58×** less memory)
+- **Measured library throughput** (`--release --opt=3 --lto=full`, Apple Silicon):
+  - `CompactSeries.sum_par` (12T, 10M × 4B, exact): **`0.034 ns/op`** (~**29B ops/s**, **1,200×+** vs scalar `Quantity.add`, **58×** less memory)
   - `QuantitySeries.sum_par` (12T, 10M × 8B, exact): **`0.053 ns/op`** (~**18.8B ops/s**, **148 GB/s**, **750×+** vs scalar `Quantity.add`, **29×** less memory)
   - `QuantitySeries.sum` / `CompactSeries.sum` (1T, 4-way SIMD): **`0.13 ns/op`** (~**7.7B ops/s**, **300×+** vs scalar `Quantity.add`)
-  - `FastQuantity.sum_slice` (1T, 10M × 16B AoS): **`0.70 ns/op`** (~**1.43B ops/s**, **57×** vs scalar `Quantity.add`)
-  - `FastQuantity.add` mixed-unit (`km + m`) / `add_same` / `mul`: **`3.8–4.4 ns/op`** (~**230–260M ops/s**, **10×–13×** vs scalar `Quantity.add`)
-  - `UnitRegistry.encode_into` (Jeaiii, zero alloc): **`5.83 ns/op`** (~**171M ops/s**, **30×** vs `175 ns` codec baseline)
-  - `UnitRegistry.decode` (packed-`u64` cache, zero alloc): **`6.20 ns/op`** (~**161M ops/s**, **28×** vs `175 ns` codec baseline)
-  - `Rat` `add`/`mul`/`round_rat`: **`12.1 ns/op`** (~82.4M ops/s)
-  - `Quantity` `divide`/`mul`/`compare_same`: **`28.2 ns/op`** (~35.5M ops/s)
-  - `Compiled.encode` + `decode` (`.AsIs`): **`71.8 ns/op`** (~13.9M ops/s)
+  - `TinyQuantity.sum_slice` (1T, 10M × 8B AoS, zero unpack): **`0.58 ns/op`** (~**1.72B ops/s**, **70×+** vs scalar `Quantity.add`)
+  - `TinyQuantity.add_same` (1T, 8B single-register, zero unpack): **`1.35 ns/op`** (~**740M ops/s**, **30×+** vs scalar `Quantity.add`)
+  - `UnitRegistry.encode_into` (Jeaiii, zero alloc): **`4.12 ns/op`** (~**243M ops/s**, **42.5×** vs `175 ns` codec baseline)
+  - `UnitRegistry.decode` (packed-`u64` cache, zero alloc): **`5.53 ns/op`** (~**181M ops/s**, **31.7×** vs `175 ns` codec baseline)
+  - `Rat` `add`/`mul`/`round_rat`: **`8.62 ns/op`** (~**116M ops/s**)
+  - `Quantity.add` (arbitrary-precision): **`31.4 ns/op`** (~31.9M ops/s)
   - Full 109,947-case conformance suite (`40.2 MB` JSONL): **`109,947 / 109,947`** passed, **`48.8 MB`** peak memory footprint.
 
 ## `quantity-spec` Conformance

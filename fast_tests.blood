@@ -49,3 +49,25 @@ test "fast quantity sum_slice" {
     assert total.mantissa == 15000 && total.scale == -2
     assert reg.encode(total) == "150 EUR"
 }
+
+test "tiny quantity 8-byte bit-packed zero-unpack ops" {
+    let reg = UnitRegistry.new()
+    let eur_id = reg.register("EUR", Unit.base(Kind.base("EUR")))
+    let a = TinyQuantity.pack(12550, -2, eur_id) ?? TinyQuantity { raw: 0 }
+    let b = TinyQuantity.pack(1999, -2, eur_id) ?? TinyQuantity { raw: 0 }
+    let neg = TinyQuantity.pack(-500, -2, eur_id) ?? TinyQuantity { raw: 0 }
+
+    assert a.mantissa() == 12550 && a.scale() == -2 && a.unit_id() == eur_id
+    assert neg.mantissa() == -500 && neg.scale() == -2 && neg.unit_id() == eur_id
+    assert a.cmp_same(b)? is .Greater
+    assert neg.cmp_same(a)? is .Less
+
+    let s = a.add_same(b)?
+    assert s.mantissa() == 14549 && s.scale() == -2
+    let s2 = s.add_same(neg)?
+    assert s2.mantissa() == 14049 && s2.scale() == -2
+
+    let xs: Vec<TinyQuantity> = [a, b, neg]
+    let total = TinyQuantity.sum_slice(xs.view_of())?
+    assert total.mantissa() == 14049 && total.scale() == -2
+}

@@ -126,6 +126,38 @@ pub fn Rat.add(a: Rat, b: Rat) -> Rat {
                 let g = rat_gcd_u64(sa, ad.to_u64()).to_i64()
                 return Rat { num: BigInt.from_i64(s / g), den: BigInt.from_i64(ad / g) }
             }
+        } else if bd % ad == 0 {
+            let q = bd / ad
+            let abs_an = if an < 0 { -an } else { an }
+            if abs_an < RAT_SMALL_MUL && q < RAT_SMALL_MUL {
+                let n = an * q + bn
+                if n == 0 {
+                    return Rat.zero()
+                }
+                if n > -RAT_SMALL_ADD && n < RAT_SMALL_ADD {
+                    let g2 = if ad == 1 { 1i64 } else { rat_gcd_u64((if n < 0 { -n } else { n }).to_u64(), ad.to_u64()).to_i64() }
+                    if g2 == 1 {
+                        return Rat { num: BigInt.from_i64(n), den: BigInt.from_i64(bd) }
+                    }
+                    return Rat { num: BigInt.from_i64(n / g2), den: BigInt.from_i64(bd / g2) }
+                }
+            }
+        } else if ad % bd == 0 {
+            let q = ad / bd
+            let abs_bn = if bn < 0 { -bn } else { bn }
+            if abs_bn < RAT_SMALL_MUL && q < RAT_SMALL_MUL {
+                let n = an + bn * q
+                if n == 0 {
+                    return Rat.zero()
+                }
+                if n > -RAT_SMALL_ADD && n < RAT_SMALL_ADD {
+                    let g2 = if bd == 1 { 1i64 } else { rat_gcd_u64((if n < 0 { -n } else { n }).to_u64(), bd.to_u64()).to_i64() }
+                    if g2 == 1 {
+                        return Rat { num: BigInt.from_i64(n), den: BigInt.from_i64(ad) }
+                    }
+                    return Rat { num: BigInt.from_i64(n / g2), den: BigInt.from_i64(ad / g2) }
+                }
+            }
         } else {
             let g = rat_gcd_u64(ad.to_u64(), bd.to_u64()).to_i64()
             let ad1 = ad / g
