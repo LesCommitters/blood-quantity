@@ -113,3 +113,27 @@ test "fast quantity 2-5 coprime-to-10 non-decimal unit conversion and add" {
     let dtemp = reg.convert(FastQuantity.make(18, 0, degf_id), k_id)?
     assert reg.encode(dtemp) == "10 K"
 }
+
+test "fast quantity overflow, i64.MIN, and stack encode edge cases" {
+    let reg = UnitRegistry.new()
+    let m_id = reg.register("m", quantity.Unit.base(quantity.Kind.base("m")))
+
+    // i64.MIN negation fails cleanly with OutOfDomain
+    let min_q = FastQuantity.make(std.i64.MIN, 0, m_id)
+    assert (try min_q.neg()) is .Err(.OutOfDomain)
+    assert (try min_q.abs()) is .Err(.OutOfDomain)
+
+    // Overflow in add_same and scale_i64 fails cleanly with OutOfDomain
+    let max_q = FastQuantity.make(std.i64.MAX, 0, m_id)
+    assert (try max_q.add_same(FastQuantity.make(1, 0, m_id))) is .Err(.OutOfDomain)
+    assert (try max_q.scale_i64(2)) is .Err(.OutOfDomain)
+
+    // Stack-allocated UnitRegistry.encode edge cases: zero, negative, trailing zeros, 1..4+ digits
+    assert reg.encode(FastQuantity.make(0, -2, m_id)) == "0 m"
+    assert reg.encode(FastQuantity.make(-125, -2, m_id)) == "-1.25 m"
+    assert reg.encode(FastQuantity.make(120, -2, m_id)) == "1.2 m"
+    assert reg.encode(FastQuantity.make(100, -2, m_id)) == "1 m"
+    assert reg.encode(FastQuantity.make(5, -2, m_id)) == "0.05 m"
+    assert reg.encode(FastQuantity.make(1234567, -2, m_id)) == "12345.67 m"
+    assert reg.encode(min_q) == "-9223372036854775808 m"
+}
