@@ -182,6 +182,13 @@ priv fn cmp_mag(a: [u32], b: [u32]) -> Ordering {
 }
 
 priv fn add_mag(a: [u32], b: [u32]) -> Vec<u32> {
+    if a.len() == 1 && b.len() == 1 {
+        let s = a[0].to_u64() + b[0].to_u64()
+        if s >= LIMB_BASE {
+            return [(s - LIMB_BASE).to_u32(), 1]
+        }
+        return [s.to_u32()]
+    }
     let n = if a.len() > b.len() { a.len() } else { b.len() }
     let out = Vec.with_capacity<u32>(n + 1)
     let carry: u64 = 0
@@ -225,6 +232,19 @@ priv fn sub_mag(a: [u32], b: [u32]) -> Vec<u32> {
 priv fn mul_mag(a: [u32], b: [u32]) -> Vec<u32> {
     if a.len() == 0 || b.len() == 0 {
         return []
+    }
+    if a.len() == 1 && b.len() == 1 {
+        let p = a[0].to_u64() * b[0].to_u64()
+        if p >= LIMB_BASE {
+            return [(p % LIMB_BASE).to_u32(), (p / LIMB_BASE).to_u32()]
+        }
+        return [p.to_u32()]
+    }
+    if b.len() == 1 {
+        return mul_small_mag(a, b[0].to_u64())
+    }
+    if a.len() == 1 {
+        return mul_small_mag(b, a[0].to_u64())
     }
     let out = Vec.filled<u32>(a.len() + b.len(), 0)
     for i in 0..a.len() {
@@ -522,7 +542,35 @@ priv fn gcd_u64(a: u64, b: u64) -> u64 {
     x
 }
 
-/// Non-negative GCD of |a| and |b|.
+/// Linear combination `|a * x + b * y|` where result is guaranteed non-negative and `|a|, |b| < 500_000_000`.
+priv fn lincomb_mag(x: [u32], a: i64, y: [u32], b: i64) -> Vec<u32> {
+    let n = if x.len() > y.len() { x.len() } else { y.len() }
+    let out = Vec.with_capacity<u32>(n + 2)
+    let carry: i64 = 0
+    let base: i64 = LIMB_BASE.to_i64()
+    for i in 0..n {
+        let xi: i64 = if i < x.len() { x[i].to_i64() } else { 0 }
+        let yi: i64 = if i < y.len() { y[i].to_i64() } else { 0 }
+        let s = a * xi + b * yi + carry
+        // Floor division by base so rem is in [0, base)
+        let q = s / base
+        let r = s % base
+        if r < 0 {
+            out.push((r + base).to_u32())
+            carry = q - 1
+        } else {
+            out.push(r.to_u32())
+            carry = q
+        }
+    }
+    while carry > 0 {
+        out.push((carry % base).to_u32())
+        carry = carry / base
+    }
+    trim_limbs(move out)
+}
+
+/// Non-negative GCD of |a| and |b| using u64 fast path, trailing zero-limb stripping, and Lehmer's algorithm.
 pub fn BigInt.gcd(a: BigInt, b: BigInt) -> BigInt {
     if a.limbs.len() == 0 {
         return b.abs()
@@ -545,6 +593,13 @@ pub fn BigInt.gcd(a: BigInt, b: BigInt) -> BigInt {
     for i in k..a.limbs.len() { x_limbs.push(a.limbs[i]) }
     let y_limbs = Vec.with_capacity<u32>(b.limbs.len() - k)
     for i in k..b.limbs.len() { y_limbs.push(b.limbs[i]) }
+    // Ensure x >= y
+    if cmp_mag(x_limbs.view_of(), y_limbs.view_of()) is .Less {
+        let tmp = x_limbs
+        x_limbs = y_limbs
+        y_limbs = tmp
+    }
+    let base_i: i64 = LIMB_BASE.to_i64()
     while y_limbs.len() > 0 {
         if x_limbs.len() <= 2 && y_limbs.len() <= 2 {
             let xv: u64 = x_limbs[0].to_u64() + (if x_limbs.len() == 2 { x_limbs[1].to_u64() * LIMB_BASE } else { 0 })
@@ -559,6 +614,52 @@ pub fn BigInt.gcd(a: BigInt, b: BigInt) -> BigInt {
                 out.push(g.to_u32())
             }
             return make_bigint(false, move out)
+        }
+        // Lehmer step when x and y have the same limb length >= 3
+        let n = x_limbs.len()
+        if n >= 3 && y_limbs.len() == n {
+            let u: i64 = x_limbs[n - 1].to_i64() * base_i + x_limbs[n - 2].to_i64()
+            let v: i64 = y_limbs[n - 1].to_i64() * base_i + y_limbs[n - 2].to_i64()
+            let ca: i64 = 1
+            let cb: i64 = 0
+            let cc: i64 = 0
+            let cd: i64 = 1
+            let limit: i64 = 400000000
+            while v + cc != 0 && v + cd != 0 {
+                let q1 = (u + ca) / (v + cc)
+                let q2 = (u + cb) / (v + cd)
+                if q1 != q2 {
+                    break
+                }
+                let na = cc
+                let nb = cd
+                let nc = ca - q1 * cc
+                let nd = cb - q1 * cd
+                let abs_c = if nc < 0 { -nc } else { nc }
+                let abs_d = if nd < 0 { -nd } else { nd }
+                if abs_c >= limit || abs_d >= limit {
+                    break
+                }
+                let r = u - q1 * v
+                u = v
+                v = r
+                ca = na
+                cb = nb
+                cc = nc
+                cd = nd
+            }
+            if cb != 0 {
+                let nx = lincomb_mag(x_limbs.view_of(), ca, y_limbs.view_of(), cb)
+                let ny = lincomb_mag(x_limbs.view_of(), cc, y_limbs.view_of(), cd)
+                x_limbs = nx
+                y_limbs = ny
+                if cmp_mag(x_limbs.view_of(), y_limbs.view_of()) is .Less {
+                    let tmp = x_limbs
+                    x_limbs = y_limbs
+                    y_limbs = tmp
+                }
+                continue
+            }
         }
         let (_, r) = div_rem_mag(x_limbs.view_of(), y_limbs.view_of())
         x_limbs = y_limbs

@@ -2599,6 +2599,90 @@ priv fn case_passes(got: SpecOutcome, doc: std.json.Cursor) -> bool {
     false
 }
 
+priv struct ChunkResult {
+    total: u64,
+    passed: u64,
+    failed: u64,
+    msgs: Vec<str>,
+}
+
+priv fn format_got_str(got: SpecOutcome) -> str {
+    match got {
+        .Value(q) => "${q.unit.kind.print()}=${q.value().show_str()}",
+        .PointVal(p) => "point(${p.absolute().unit.kind.print()}=${p.absolute().value().show_str()})",
+        .TextVal(t) => "text($t)",
+        .TextsVal(ts) => "texts(${ts.len()})",
+        .LevelVal { level, unit } => "level(${level.show_str()} $unit)",
+        .Shares(ps) => "shares(${ps.len()})",
+        .Cmp(n) => "cmp($n)",
+        .BoolVal(b) => "bool($b)",
+        .DimVal(k) => "dim(${k.print()})",
+        .UnitVal(u) => "unit(${u.print()})",
+        .DivRemVal { q, r } => "divrem(${q.to_str()}, ${r.value().show_str()})",
+        .VocabVal(_) => "vocab",
+        .ViewOpt(_) => "viewOpt",
+        .ViewRes(_) => "viewRes",
+        .GenOk => "genOk",
+        .Reason(r) => "reason($r)",
+    }
+}
+
+priv fn eval_chunk(chunk: str) -> ChunkResult {
+    let v = quantity.si.spec_vocabulary()
+    let si_v = quantity.si.vocabulary()
+    let total: u64 = 0
+    let passed: u64 = 0
+    let failed: u64 = 0
+    let msgs: Vec<str> = []
+    for line in chunk.lines() {
+        if line.len() == 0 {
+            continue
+        }
+        total = total + 1
+        let doc = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+        let got = eval_case(v, si_v, doc)
+        if case_passes(got, doc) {
+            passed = passed + 1
+        } else {
+            failed = failed + 1
+            if msgs.len() < 20 {
+                let about = (doc.opt_str("about") ?? .None) ?? "<no about>"
+                let op = (doc.opt_str("op") ?? .None) ?? "?"
+                msgs.push("FAIL [$op] $about -> got ${format_got_str(got)}")
+            }
+        }
+    }
+    ChunkResult { total, passed, failed, msgs }
+}
+
+priv fn split_jsonl_chunks(content: str, num_chunks: u64) -> Vec<str> {
+    let n = content.len()
+    if n == 0 || num_chunks <= 1 {
+        return [content.clone()]
+    }
+    let chunks = Vec.with_capacity<str>(num_chunks)
+    let step = (n + num_chunks - 1) / num_chunks
+    let start: u64 = 0
+    while start < n {
+        let end = start + step
+        if end >= n {
+            end = n
+        } else {
+            while end < n && content.byte(end) != '\n' {
+                end = end + 1
+            }
+            if end < n {
+                end = end + 1
+            }
+        }
+        if end > start {
+            chunks.push(content[start..end].clone())
+        }
+        start = end
+    }
+    chunks
+}
+
 /// Run a quantity-spec JSONL suite file and report conformance results.
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
@@ -2614,46 +2698,35 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             20
         }
         let content = std.sys.Fs.read_text(path)?
-        let v = quantity.si.spec_vocabulary()
-        let si_v = quantity.si.vocabulary()
         let total: u64 = 0
         let passed: u64 = 0
         let failed: u64 = 0
         let shown: u64 = 0
-        for line in content.lines() {
-            if line.len() == 0 {
-                continue
-            }
-            total = total + 1
-            let doc = std.json.Cursor.new(std.bytes.of_str(line).view_of())
-            let got = eval_case(v, si_v, doc)
-            if case_passes(got, doc) {
-                passed = passed + 1
-            } else {
-                failed = failed + 1
+        if content.len() < 65536 {
+            let r = eval_chunk(content)
+            total = r.total
+            passed = r.passed
+            failed = r.failed
+            for m in r.msgs {
                 if shown < max_show {
                     shown = shown + 1
-                    let about = (doc.opt_str("about") ?? .None) ?? "<no about>"
-                    let op = (doc.opt_str("op") ?? .None) ?? "?"
-                    let got_str = match got {
-                        .Value(q) => "${q.unit.kind.print()}=${q.value().show_str()}",
-                        .PointVal(p) => "point(${p.absolute().unit.kind.print()}=${p.absolute().value().show_str()})",
-                        .TextVal(t) => "text($t)",
-                        .TextsVal(ts) => "texts(${ts.len()})",
-                        .LevelVal { level, unit } => "level(${level.show_str()} $unit)",
-                        .Shares(ps) => "shares(${ps.len()})",
-                        .Cmp(n) => "cmp($n)",
-                        .BoolVal(b) => "bool($b)",
-                        .DimVal(k) => "dim(${k.print()})",
-                        .UnitVal(u) => "unit(${u.print()})",
-                        .DivRemVal { q, r } => "divrem(${q.to_str()}, ${r.value().show_str()})",
-                        .VocabVal(_) => "vocab",
-                        .ViewOpt(_) => "viewOpt",
-                        .ViewRes(_) => "viewRes",
-                        .GenOk => "genOk",
-                        .Reason(r) => "reason($r)",
+                    std.sys.Stdio.eprintln(m)
+                }
+            }
+        } else {
+            let chunks = split_jsonl_chunks(content, 64)
+            let results = provide { std.tasks.PoolTasks } {
+                std.tasks.par_map(chunks, eval_chunk)
+            }
+            for r in results {
+                total = total + r.total
+                passed = passed + r.passed
+                failed = failed + r.failed
+                for m in r.msgs {
+                    if shown < max_show {
+                        shown = shown + 1
+                        std.sys.Stdio.eprintln(m)
                     }
-                    std.sys.Stdio.eprintln("FAIL [$op] $about -> got $got_str")
                 }
             }
         }
