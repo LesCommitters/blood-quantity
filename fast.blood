@@ -1,4 +1,4 @@
-namespace quantity
+namespace quantity.packed
 
 /// 16-byte pure-value `Copy` exact quantity: `mantissa * 10^scale` in the unit identified by `unit_id`.
 ///
@@ -90,19 +90,19 @@ pub fn FastQuantity.zero(unit_id: u32) -> FastQuantity {
     FastQuantity { mantissa: 0, scale: 0, unit_id }
 }
 
-pub fn FastQuantity.neg(x: FastQuantity) -> FastQuantity fails { Undefined } {
+pub fn FastQuantity.neg(x: FastQuantity) -> FastQuantity fails { quantity.Undefined } {
     if x.mantissa == std.i64.MIN {
         fail .OutOfDomain
     }
     FastQuantity { mantissa: -x.mantissa, scale: x.scale, unit_id: x.unit_id }
 }
 
-pub fn FastQuantity.abs(x: FastQuantity) -> FastQuantity fails { Undefined } {
+pub fn FastQuantity.abs(x: FastQuantity) -> FastQuantity fails { quantity.Undefined } {
     if x.mantissa < 0 { x.neg()? } else { x }
 }
 
 /// Exact same-unit addition in pure CPU registers (no GCD, no heap allocation, zero Option wrapper).
-pub fn FastQuantity.add_same(a: FastQuantity, b: FastQuantity) -> FastQuantity fails { Undefined } {
+pub fn FastQuantity.add_same(a: FastQuantity, b: FastQuantity) -> FastQuantity fails { quantity.Undefined } {
     if a.unit_id != b.unit_id {
         fail .KindMismatch
     }
@@ -136,7 +136,7 @@ pub fn FastQuantity.add_same(a: FastQuantity, b: FastQuantity) -> FastQuantity f
 }
 
 /// Exact same-unit subtraction in pure CPU registers (zero Option wrapper).
-pub fn FastQuantity.sub_same(a: FastQuantity, b: FastQuantity) -> FastQuantity fails { Undefined } {
+pub fn FastQuantity.sub_same(a: FastQuantity, b: FastQuantity) -> FastQuantity fails { quantity.Undefined } {
     if a.unit_id != b.unit_id {
         fail .KindMismatch
     }
@@ -170,7 +170,7 @@ pub fn FastQuantity.sub_same(a: FastQuantity, b: FastQuantity) -> FastQuantity f
 }
 
 /// Exact integer scaling in pure CPU registers.
-pub fn FastQuantity.scale_i64(a: FastQuantity, k: i64) -> FastQuantity fails { Undefined } {
+pub fn FastQuantity.scale_i64(a: FastQuantity, k: i64) -> FastQuantity fails { quantity.Undefined } {
     match checked_mul_i64(a.mantissa, k) {
         .Some(p) => FastQuantity { mantissa: p, scale: a.scale, unit_id: a.unit_id },
         .None => fail .OutOfDomain,
@@ -178,7 +178,7 @@ pub fn FastQuantity.scale_i64(a: FastQuantity, k: i64) -> FastQuantity fails { U
 }
 
 /// Fast exact sum over a slice of homogeneous `FastQuantity` (amortizes `fails` check across the whole slice).
-pub fn FastQuantity.sum_slice(xs: [FastQuantity]) -> FastQuantity fails { Undefined } {
+pub fn FastQuantity.sum_slice(xs: [FastQuantity]) -> FastQuantity fails { quantity.Undefined } {
     let n = xs.len()
     if n == 0 {
         fail .OutOfDomain
@@ -205,7 +205,7 @@ pub fn FastQuantity.sum_slice(xs: [FastQuantity]) -> FastQuantity fails { Undefi
 }
 
 /// Exact same-unit ordering in pure CPU registers.
-pub fn FastQuantity.cmp_same(a: FastQuantity, b: FastQuantity) -> Ordering fails { Undefined } {
+pub fn FastQuantity.cmp_same(a: FastQuantity, b: FastQuantity) -> Ordering fails { quantity.Undefined } {
     if a.unit_id != b.unit_id {
         fail .KindMismatch
     }
@@ -426,7 +426,7 @@ pub fn FastQuantity.encode_plain_into(x: FastQuantity, sym: str, mut out: std.by
 /// with `gcd(core_num, 10) == 1` and `gcd(core_den, 10) == 1`, enabling O(1) exact register conversion
 /// for non-decimal units (`min`, `h`, `ft`, `in`, `°F`) with zero `Rat` or `strip25` allocations.
 pub struct UnitMeta {
-    pub unit: Unit,
+    pub unit: quantity.Unit,
     pub symbol: str,
     pub kind_id: u32,
     pub dec_exp: Option<i32>,
@@ -448,7 +448,7 @@ priv fn fast_gcd_i64(a: i64, b: i64) -> i64 {
     x
 }
 
-priv fn factor25_rat(r: Rat) -> (i32, i32, i64, i64, bool) {
+priv fn factor25_rat(r: quantity.Rat) -> (i32, i32, i64, i64, bool) {
     if r.num.limbs.len() != 0 || r.den.limbs.len() != 0 || r.num.small <= 0 || r.den.small <= 0 {
         return (0, 0, 1, 1, false)
     }
@@ -501,7 +501,7 @@ priv fn checked_mul_pow5_i64(m: i64, k: i32) -> Option<i64> {
 }
 
 /// Helper: extract exact power-of-ten exponent `k` if `r == 10^k` for `|k| <= 18`.
-priv fn rat_dec_exp(r: Rat) -> Option<i32> {
+priv fn rat_dec_exp(r: quantity.Rat) -> Option<i32> {
     if r.num.is_one() && r.den.is_one() {
         return .Some(0)
     }
@@ -530,7 +530,7 @@ priv fn rat_dec_exp(r: Rat) -> Option<i32> {
 
 @derive(Eq, Hash)
 priv struct KindKey {
-    pub kind: Kind,
+    pub kind: quantity.Kind,
     pub tag: Option<str>,
 }
 
@@ -555,7 +555,7 @@ priv fn short_sym_slot(key: u64) -> u64 {
 pub struct UnitRegistry {
     pub units: Vec<UnitMeta>,
     pub by_symbol: Map<str, u32>,
-    pub by_unit: Map<Unit, u32>,
+    pub by_unit: Map<quantity.Unit, u32>,
     pub kind_ids: Map<KindKey, u32>,
     pub mul_cache: Map<u64, u32>,
     pub div_cache: Map<u64, u32>,
@@ -573,19 +573,19 @@ pub fn UnitRegistry.new() -> UnitRegistry {
     let r = UnitRegistry {
         units: [],
         by_symbol: Map.new<str, u32>(),
-        by_unit: Map.new<Unit, u32>(),
+        by_unit: Map.new<quantity.Unit, u32>(),
         kind_ids: Map.new<KindKey, u32>(),
         mul_cache: Map.new<u64, u32>(),
         div_cache: Map.new<u64, u32>(),
         short_keys: sk,
         short_ids: si,
     }
-    let _ = r.register("", Unit.one())
+    let _ = r.register("", quantity.Unit.one())
     r
 }
 
 /// Populate a `UnitRegistry` from an existing `Vocabulary`.
-pub fn UnitRegistry.from_vocabulary(v: Vocabulary) -> UnitRegistry {
+pub fn UnitRegistry.from_vocabulary(v: quantity.Vocabulary) -> UnitRegistry {
     let r = UnitRegistry.new()
     for entry in v.jargon {
         let _ = r.register(entry.symbol, entry.unit)
@@ -594,7 +594,7 @@ pub fn UnitRegistry.from_vocabulary(v: Vocabulary) -> UnitRegistry {
 }
 
 /// Register a `(symbol, Unit)` pair and return its dense `u32` ID (idempotent).
-pub fn UnitRegistry.register(mut r: UnitRegistry, symbol: str, unit: Unit) -> u32 {
+pub fn UnitRegistry.register(mut r: UnitRegistry, symbol: str, unit: quantity.Unit) -> u32 {
     if (try r.by_unit.get(unit)) is .Ok(existing) {
         if symbol.len() > 0 && !r.by_symbol.contains(symbol) {
             r.by_symbol.insert(symbol.clone(), existing)
@@ -656,14 +656,14 @@ pub fn UnitRegistry.symbol_of(r: UnitRegistry, id: u32) -> str {
     if idx < r.units.len() { r.units[idx].symbol.clone() } else { "" }
 }
 
-pub fn UnitRegistry.unit_of(r: UnitRegistry, id: u32) -> Unit {
+pub fn UnitRegistry.unit_of(r: UnitRegistry, id: u32) -> quantity.Unit {
     let idx = id.to_u64()
-    if idx < r.units.len() { r.units[idx].unit.clone() } else { Unit.one() }
+    if idx < r.units.len() { r.units[idx].unit.clone() } else { quantity.Unit.one() }
 }
 
 /// Convert a scalar `Quantity` into a 16-byte `FastQuantity` (registering its unit if needed).
 /// Returns `.None` only if the mantissa exceeds `i64` range.
-pub fn UnitRegistry.from_quantity(mut r: UnitRegistry, q: Quantity) -> Option<FastQuantity> {
+pub fn UnitRegistry.from_quantity(mut r: UnitRegistry, q: quantity.Quantity) -> Option<FastQuantity> {
     let uid = r.register("", q.unit)
     let (m, n) = q.amount.form()
     let mi = m.to_i64()?
@@ -671,16 +671,16 @@ pub fn UnitRegistry.from_quantity(mut r: UnitRegistry, q: Quantity) -> Option<Fa
 }
 
 /// Losslessly promote a 16-byte `FastQuantity` back to a full arbitrary-precision `Quantity`.
-pub fn UnitRegistry.to_quantity(r: UnitRegistry, fq: FastQuantity) -> Quantity {
+pub fn UnitRegistry.to_quantity(r: UnitRegistry, fq: FastQuantity) -> quantity.Quantity {
     let u = r.unit_of(fq.unit_id)
-    Quantity {
+    quantity.Quantity {
         unit: u,
-        amount: Decimal.make_i64(fq.mantissa, fq.scale.to_i64()),
+        amount: quantity.Decimal.make_i64(fq.mantissa, fq.scale.to_i64()),
     }
 }
 
 /// Exact addition supporting both same-unit (~0.5ns) and decimal mixed-unit (e.g. km + m, ~2ns) in registers.
-pub fn UnitRegistry.add(r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> FastQuantity fails { Undefined } {
+pub fn UnitRegistry.add(r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> FastQuantity fails { quantity.Undefined } {
     if a.unit_id == b.unit_id {
         return a.add_same(b)?
     }
@@ -715,7 +715,7 @@ pub fn UnitRegistry.add(r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> Fa
 }
 
 /// Exact subtraction supporting both same-unit and decimal mixed-unit in registers.
-pub fn UnitRegistry.sub(r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> FastQuantity fails { Undefined } {
+pub fn UnitRegistry.sub(r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> FastQuantity fails { quantity.Undefined } {
     if a.unit_id == b.unit_id {
         return a.sub_same(b)?
     }
@@ -724,7 +724,7 @@ pub fn UnitRegistry.sub(r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> Fa
 }
 
 /// Exact multiplication with cached `(u32, u32) -> u32` unit product lookup.
-pub fn UnitRegistry.mul(mut r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> FastQuantity fails { Undefined } {
+pub fn UnitRegistry.mul(mut r: UnitRegistry, a: FastQuantity, b: FastQuantity) -> FastQuantity fails { quantity.Undefined } {
     let prod_m = match checked_mul_i64(a.mantissa, b.mantissa) {
         .Some(p) => p,
         .None => fail .OutOfDomain,
@@ -745,7 +745,7 @@ pub fn UnitRegistry.mul(mut r: UnitRegistry, a: FastQuantity, b: FastQuantity) -
 /// Exact unit conversion in registers (O(1)) for both decimal units (`km -> m`) and
 /// non-decimal 2-5/core units (`h -> s`, `60 min -> 1 h`, `ft -> m`, `°F -> K`).
 /// Returns `.NonTerminating` when the exact quotient has no finite decimal (e.g. `1 min -> h`).
-pub fn UnitRegistry.convert(r: UnitRegistry, x: FastQuantity, target_id: u32) -> FastQuantity fails { Undefined } {
+pub fn UnitRegistry.convert(r: UnitRegistry, x: FastQuantity, target_id: u32) -> FastQuantity fails { quantity.Undefined } {
     if x.unit_id == target_id {
         return x
     }
@@ -957,7 +957,7 @@ pub fn TinyQuantity.to_fast(x: TinyQuantity) -> FastQuantity {
 }
 
 /// Zero-unpacking exact addition when unit_id & scale match (1 XOR+mask check, 1 checked i64 add!).
-pub fn TinyQuantity.add_same(a: TinyQuantity, b: TinyQuantity) -> TinyQuantity fails { Undefined } {
+pub fn TinyQuantity.add_same(a: TinyQuantity, b: TinyQuantity) -> TinyQuantity fails { quantity.Undefined } {
     if ((a.raw ^ b.raw) & TINY_META_MASK) == 0 {
         let a_hi = a.raw & TINY_MANT_MASK
         let b_hi = b.raw & TINY_MANT_MASK
@@ -976,7 +976,7 @@ pub fn TinyQuantity.add_same(a: TinyQuantity, b: TinyQuantity) -> TinyQuantity f
 }
 
 /// Zero-unpacking exact comparison when unit_id & scale match (single `i64` compare!).
-pub fn TinyQuantity.cmp_same(a: TinyQuantity, b: TinyQuantity) -> Ordering fails { Undefined } {
+pub fn TinyQuantity.cmp_same(a: TinyQuantity, b: TinyQuantity) -> Ordering fails { quantity.Undefined } {
     if ((a.raw ^ b.raw) & TINY_META_MASK) == 0 {
         return a.raw.cmp(b.raw)
     }
@@ -984,7 +984,7 @@ pub fn TinyQuantity.cmp_same(a: TinyQuantity, b: TinyQuantity) -> Ordering fails
 }
 
 /// Exact slice sum over 8-byte `TinyQuantity`s (zero unpacking on homogeneous slices!).
-pub fn TinyQuantity.sum_slice(xs: [TinyQuantity]) -> TinyQuantity fails { Undefined } {
+pub fn TinyQuantity.sum_slice(xs: [TinyQuantity]) -> TinyQuantity fails { quantity.Undefined } {
     let n = xs.len()
     if n == 0 {
         fail .OutOfDomain

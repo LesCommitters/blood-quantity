@@ -1,7 +1,7 @@
-namespace quantity
+namespace quantity.column
 
 test "series basic sum min max mean" {
-    let eur = Unit.base(Kind.base("EUR"))
+    let eur = quantity.Unit.base(quantity.Kind.base("EUR"))
     let s = QuantitySeries.with_capacity(eur.clone(), -2, 4)
     s.push_mantissa(12550) // 125.50 EUR
     s.push_mantissa(1999)  // 19.99 EUR
@@ -13,17 +13,17 @@ test "series basic sum min max mean" {
     assert total.amount.to_str() == "200"
     assert total.unit == eur
 
-    let mn = s.min() ?? Quantity.zero(eur.clone())
-    let mx = s.max() ?? Quantity.zero(eur.clone())
+    let mn = s.min() ?? quantity.Quantity.zero(eur.clone())
+    let mx = s.max() ?? quantity.Quantity.zero(eur.clone())
     assert mn.amount.to_str() == "4.51"
     assert mx.amount.to_str() == "125.5"
 
-    let avg = (try s.mean_rounded(2, .HalfEven)).ok() ?? Quantity.zero(eur.clone())
+    let avg = (try s.mean_rounded(2, .HalfEven)).ok() ?? quantity.Quantity.zero(eur.clone())
     assert avg.amount.to_str() == "50"
 }
 
 test "series overflow exact sum and dot" {
-    let m = Unit.base(Kind.base("m"))
+    let m = quantity.Unit.base(quantity.Kind.base("m"))
     let s = QuantitySeries.new(m.clone(), 0)
     // Push values whose sum exceeds i64.MAX (3 * 5*10^18 = 1.5*10^19 > 9.22*10^18)
     s.push_mantissa(5000000000000000000)
@@ -33,17 +33,17 @@ test "series overflow exact sum and dot" {
     assert total.amount.to_str() == "15000000000000000000"
 
     let weights: Vec<i64> = [2, 3, 4]
-    let dot = (try s.dot_i64(weights.view_of())).ok() ?? Quantity.zero(m.clone())
+    let dot = (try s.dot_i64(weights.view_of())).ok() ?? quantity.Quantity.zero(m.clone())
     assert dot.amount.to_str() == "45000000000000000000"
 }
 
 test "series add sub scale convert and push" {
-    let km = Unit { kind: Kind.base("m"), factor: Rat.from_i64(1000) }
-    let m = Unit.base(Kind.base("m"))
+    let km = quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64(1000) }
+    let m = quantity.Unit.base(quantity.Kind.base("m"))
 
     let a = QuantitySeries.new(km.clone(), -3) // 0.001 km = 1 m
     a.push_mantissa(1500) // 1.500 km
-    a.push(Quantity.make(Decimal.from_i64(2500), m.clone()))? // 2500 m -> 2.500 km
+    a.push(quantity.Quantity.make(quantity.Decimal.from_i64(2500), m.clone()))? // 2500 m -> 2.500 km
 
     let b = QuantitySeries.new(km.clone(), -3)
     b.push_mantissa(500)  // 0.500 km
@@ -57,16 +57,16 @@ test "series add sub scale convert and push" {
 
     let in_m = added.convert(m, 0)?
     assert in_m.sum().amount.to_str() == "6000"
-    assert (in_m.get(0) ?? Quantity.zero(m.clone())) == Quantity.make(Decimal.from_i64(2000), m.clone())
+    assert (in_m.get(0) ?? quantity.Quantity.zero(m.clone())) == quantity.Quantity.make(quantity.Decimal.from_i64(2000), m.clone())
 
     in_m.scale_i64_in_place(3)?
     assert in_m.sum().amount.to_str() == "18000"
 }
 
 test "quantity in-place assign ops" {
-    let eur = Unit.base(Kind.base("EUR"))
-    let acc = Quantity.make(Decimal.make_i64(1000, -2), eur.clone())
-    let item = Quantity.make(Decimal.make_i64(250, -2), eur.clone())
+    let eur = quantity.Unit.base(quantity.Kind.base("EUR"))
+    let acc = quantity.Quantity.make(quantity.Decimal.make_i64(1000, -2), eur.clone())
+    let item = quantity.Quantity.make(quantity.Decimal.make_i64(250, -2), eur.clone())
     acc.add_assign(item)?
     assert acc.amount.to_str() == "12.5"
     acc.times_i64_assign(4)
@@ -76,7 +76,7 @@ test "quantity in-place assign ops" {
 }
 
 test "compact series i32 and parallel sum" {
-    let eur = Unit.base(Kind.base("EUR"))
+    let eur = quantity.Unit.base(quantity.Kind.base("EUR"))
     let cs = CompactSeries.with_capacity(eur.clone(), -2, 100000)
     let qs = QuantitySeries.with_capacity(eur.clone(), -2, 100000)
     for i in 0..100000 {
@@ -98,8 +98,8 @@ test "compact series i32 and parallel sum" {
 }
 
 test "adaptive block64 series homogeneous and sparse mixed-unit/scale/bigint outliers" {
-    let m = Unit.base(Kind.base("m"))
-    let ft = Unit { kind: Kind.base("m"), factor: Rat.from_i64_pair(3048, 10000)? }
+    let m = quantity.Unit.base(quantity.Kind.base("m"))
+    let ft = quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64_pair(3048, 10000)? }
     let s = AdaptiveSeries.new(m.clone(), -2)
     // 100 homogeneous entries of 1.00 m -> 100 m (spans 2 blocks, escape_mask == 0 on block 0)
     for _ in 0..100 {
@@ -107,12 +107,12 @@ test "adaptive block64 series homogeneous and sparse mixed-unit/scale/bigint out
     }
     assert s.blocks[0].escape_mask == 0
     // Sparse mixed-unit outlier: 1 ft (= 0.3048 m)
-    s.push(Quantity.make(Decimal.from_i64(1), ft))
+    s.push(quantity.Quantity.make(quantity.Decimal.from_i64(1), ft))
     // Sparse finer-scale outlier: 0.0002 m
-    s.push(Quantity.make(Decimal.make_i64(2, -4), m.clone()))
+    s.push(quantity.Quantity.make(quantity.Decimal.make_i64(2, -4), m.clone()))
     // Sparse >64-bit outlier: 10^20 m
-    let huge = BigInt.parse("100000000000000000000") ?? BigInt.zero()
-    s.push(Quantity.make(Decimal.make(move huge, 0), m.clone()))
+    let huge = quantity.BigInt.parse("100000000000000000000") ?? quantity.BigInt.zero()
+    s.push(quantity.Quantity.make(quantity.Decimal.make(move huge, 0), m.clone()))
 
     assert s.len() == 103
     assert s.blocks[1].escape_mask != 0
@@ -125,7 +125,7 @@ test "adaptive block64 series homogeneous and sparse mixed-unit/scale/bigint out
     for _ in 0..70000 {
         big.push_mantissa(100) // 1.00 m each -> 70,000 m
     }
-    big.push(Quantity.make(Decimal.from_i64(1), Unit { kind: Kind.base("m"), factor: Rat.from_i64_pair(3048, 10000)? }))
+    big.push(quantity.Quantity.make(quantity.Decimal.from_i64(1), quantity.Unit { kind: quantity.Kind.base("m"), factor: quantity.Rat.from_i64_pair(3048, 10000)? }))
     provide { std.tasks.PoolTasks } {
         let ptot = big.sum_par()?
         assert ptot.amount.to_str() == "70000.3048"

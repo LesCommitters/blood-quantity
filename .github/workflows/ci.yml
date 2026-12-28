@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-test-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout blood-quantity
+        uses: actions/checkout@v4
+
+      - name: Install system prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install Blood toolchain
+        run: curl -fsSL https://blood-lang.org/install.sh | sh
+
+      - name: Configure PATH
+        run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood version
+        run: blood --version
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        run: blood test
+
+      - name: Lint
+        run: blood lint
+
+      - name: Build native spec runner
+        run: blood build --release quantity.spec.main -o spec-runner
+
+      - name: Run quantity-spec conformance suite
+        run: |
+          git clone --depth 1 https://github.com/LesCommitters/quantity-spec.git /tmp/quantity-spec
+          if [ -f /tmp/quantity-spec/spec/golden-operations.jsonl ]; then
+            ./spec-runner /tmp/quantity-spec/spec/golden-operations.jsonl
+          fi

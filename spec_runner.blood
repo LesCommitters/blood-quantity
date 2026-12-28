@@ -1118,7 +1118,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
                 }
                 let res = try q.convert(target)
                 // Differential-check UnitRegistry 2-5/core FastQuantity.convert against Spec core
-                let reg = quantity.UnitRegistry.new()
+                let reg = quantity.packed.UnitRegistry.new()
                 if reg.from_quantity(q) is .Some(fq) {
                     let tid = reg.register("", target)
                     match try reg.convert(fq, tid) {
@@ -1470,7 +1470,7 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
             }
         }
         // Differential-check Block64 AdaptiveSeries.sum against Spec core on every sumAll case
-        let adap = quantity.AdaptiveSeries.new(args[0].unit.clone(), -2)
+        let adap = quantity.column.AdaptiveSeries.new(args[0].unit.clone(), -2)
         for i in 0..args.len() {
             adap.push(args[i].clone())
         }

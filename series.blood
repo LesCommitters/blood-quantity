@@ -1,4 +1,4 @@
-namespace quantity
+namespace quantity.column
 
 /// Overflow guard threshold for fast i64 accumulation (4 * 10^18 < i64.MAX / 2).
 priv const SERIES_ACC_LIMIT: i64 = 4000000000000000000
@@ -23,19 +23,19 @@ priv fn abs_u64(v: i64) -> u64 {
 /// Tracks `max_abs` so overflow-free series run 4-way unrolled branchless SIMD loops while still promoting
 /// seamlessly to `BigInt` whenever overflow is possible (100% exact).
 pub struct QuantitySeries {
-    pub unit: Unit,
+    pub unit: quantity.Unit,
     pub scale: i64,
     pub mantissas: Vec<i64>,
     pub max_abs: u64 = 0,
 }
 
 /// Create an empty series with a shared unit and decimal scale (`amount = mantissa * 10^scale`).
-pub fn QuantitySeries.new(move unit: Unit, scale: i64) -> QuantitySeries {
+pub fn QuantitySeries.new(move unit: quantity.Unit, scale: i64) -> QuantitySeries {
     QuantitySeries { unit, scale, mantissas: [], max_abs: 0 }
 }
 
 /// Create an empty series with pre-allocated capacity for `cap` elements.
-pub fn QuantitySeries.with_capacity(move unit: Unit, scale: i64, cap: u64) -> QuantitySeries {
+pub fn QuantitySeries.with_capacity(move unit: quantity.Unit, scale: i64, cap: u64) -> QuantitySeries {
     QuantitySeries { unit, scale, mantissas: Vec.with_capacity<i64>(cap), max_abs: 0 }
 }
 
@@ -58,7 +58,7 @@ pub fn QuantitySeries.push_mantissa(mut s: QuantitySeries, m: i64) {
 
 /// Append an exact `Quantity`, converting to `s.unit` and scaling to `s.scale`.
 /// Fails with `KindMismatch` if kinds differ, or `OutOfDomain` if not an exact `i64` multiple of `10^s.scale`.
-pub fn QuantitySeries.push(mut s: QuantitySeries, q: Quantity) fails { Undefined } {
+pub fn QuantitySeries.push(mut s: QuantitySeries, q: quantity.Quantity) fails { quantity.Undefined } {
     let amt = if q.unit == s.unit {
         q.amount.val.clone()
     } else {
@@ -70,7 +70,7 @@ pub fn QuantitySeries.push(mut s: QuantitySeries, q: Quantity) fails { Undefined
     let scaled = if s.scale == 0 {
         amt
     } else {
-        amt.mul(Rat.pow10(-s.scale))
+        amt.mul(quantity.Rat.pow10(-s.scale))
     }
     if !scaled.den.is_one() {
         fail .OutOfDomain
@@ -82,23 +82,23 @@ pub fn QuantitySeries.push(mut s: QuantitySeries, q: Quantity) fails { Undefined
 }
 
 /// Materialize element `idx` as a full `Quantity`.
-pub fn QuantitySeries.get(s: QuantitySeries, idx: u64) -> Option<Quantity> {
+pub fn QuantitySeries.get(s: QuantitySeries, idx: u64) -> Option<quantity.Quantity> {
     if idx >= s.mantissas.len() {
         return .None
     }
-    .Some(Quantity {
+    .Some(quantity.Quantity {
         unit: s.unit.clone(),
-        amount: Decimal.make_i64(s.mantissas[idx], s.scale),
+        amount: quantity.Decimal.make_i64(s.mantissas[idx], s.scale),
     })
 }
 
 /// Exact sum of all quantities in the series.
 /// When `max_abs * len <= i64.MAX`, executes a 4-way unrolled branchless SIMD-friendly loop;
 /// otherwise spills seamlessly into `BigInt` — 100% exact in all cases.
-pub fn QuantitySeries.sum(s: QuantitySeries) -> Quantity {
+pub fn QuantitySeries.sum(s: QuantitySeries) -> quantity.Quantity {
     let n = s.mantissas.len()
     if n == 0 {
-        return Quantity.zero(s.unit.clone())
+        return quantity.Quantity.zero(s.unit.clone())
     }
     // Branchless 4-way unrolled SIMD-friendly fast path when sum is provably within i64 range
     if s.max_abs == 0 || s.max_abs <= (std.i64.MAX.to_u64() / n) {
@@ -120,16 +120,16 @@ pub fn QuantitySeries.sum(s: QuantitySeries) -> Quantity {
             total = total + s.mantissas[i]
             i = i + 1
         }
-        return Quantity { unit: s.unit.clone(), amount: Decimal.make_i64(total, s.scale) }
+        return quantity.Quantity { unit: s.unit.clone(), amount: quantity.Decimal.make_i64(total, s.scale) }
     }
     let acc: i64 = 0
-    let big: Option<BigInt> = .None
+    let big: Option<quantity.BigInt> = .None
     for i in 0..n {
         let v = s.mantissas[i]
         if (acc > SERIES_ACC_LIMIT && v > 0) || (acc < -SERIES_ACC_LIMIT && v < 0) || (v > SERIES_ACC_LIMIT || v < -SERIES_ACC_LIMIT) {
             let cur = match big {
-                .Some(b) => b.add(BigInt.from_i64(acc)).add(BigInt.from_i64(v)),
-                .None => BigInt.from_i64(acc).add(BigInt.from_i64(v)),
+                .Some(b) => b.add(quantity.BigInt.from_i64(acc)).add(quantity.BigInt.from_i64(v)),
+                .None => quantity.BigInt.from_i64(acc).add(quantity.BigInt.from_i64(v)),
             }
             big = .Some(cur)
             acc = 0
@@ -138,14 +138,14 @@ pub fn QuantitySeries.sum(s: QuantitySeries) -> Quantity {
         }
     }
     let total_amt = match big {
-        .None => Decimal.make_i64(acc, s.scale),
-        .Some(b) => Decimal.make(b.add(BigInt.from_i64(acc)), s.scale),
+        .None => quantity.Decimal.make_i64(acc, s.scale),
+        .Some(b) => quantity.Decimal.make(b.add(quantity.BigInt.from_i64(acc)), s.scale),
     }
-    Quantity { unit: s.unit.clone(), amount: total_amt }
+    quantity.Quantity { unit: s.unit.clone(), amount: total_amt }
 }
 
 /// Exact minimum element in the series (single linear pass over `i64`s).
-pub fn QuantitySeries.min(s: QuantitySeries) -> Option<Quantity> {
+pub fn QuantitySeries.min(s: QuantitySeries) -> Option<quantity.Quantity> {
     let n = s.mantissas.len()
     if n == 0 {
         return .None
@@ -157,14 +157,14 @@ pub fn QuantitySeries.min(s: QuantitySeries) -> Option<Quantity> {
             best = v
         }
     }
-    .Some(Quantity {
+    .Some(quantity.Quantity {
         unit: s.unit.clone(),
-        amount: Decimal.make_i64(best, s.scale),
+        amount: quantity.Decimal.make_i64(best, s.scale),
     })
 }
 
 /// Exact maximum element in the series (single linear pass over `i64`s).
-pub fn QuantitySeries.max(s: QuantitySeries) -> Option<Quantity> {
+pub fn QuantitySeries.max(s: QuantitySeries) -> Option<quantity.Quantity> {
     let n = s.mantissas.len()
     if n == 0 {
         return .None
@@ -176,31 +176,31 @@ pub fn QuantitySeries.max(s: QuantitySeries) -> Option<Quantity> {
             best = v
         }
     }
-    .Some(Quantity {
+    .Some(quantity.Quantity {
         unit: s.unit.clone(),
-        amount: Decimal.make_i64(best, s.scale),
+        amount: quantity.Decimal.make_i64(best, s.scale),
     })
 }
 
 /// Exact arithmetic mean rounded to `out_scale` decimal places by `mode`.
-pub fn QuantitySeries.mean_rounded(s: QuantitySeries, out_scale: u64, mode: RoundingMode) -> Quantity fails { Undefined } {
+pub fn QuantitySeries.mean_rounded(s: QuantitySeries, out_scale: u64, mode: quantity.RoundingMode) -> quantity.Quantity fails { quantity.Undefined } {
     let n = s.mantissas.len()
     if n == 0 {
         fail .DivisionByZero
     }
     let total = s.sum()
-    let ratio = total.amount.val.div(Rat.from_bigint(BigInt.from_u64(n)))?
-    let scaled = ratio.mul(Rat.pow10(out_scale.to_i64()))
-    let rounded = round_rat_checked(scaled, mode)?
-    Quantity {
+    let ratio = total.amount.val.div(quantity.Rat.from_bigint(quantity.BigInt.from_u64(n)))?
+    let scaled = ratio.mul(quantity.Rat.pow10(out_scale.to_i64()))
+    let rounded = quantity.round_rat_checked(scaled, mode)?
+    quantity.Quantity {
         unit: s.unit.clone(),
-        amount: Decimal.make(move rounded, -(out_scale.to_i64())),
+        amount: quantity.Decimal.make(move rounded, -(out_scale.to_i64())),
     }
 }
 
 /// In-place exact scaling of every element by an integer `factor`.
 /// Fails with `OutOfDomain` if any element would overflow `i64` (series is left unmodified on failure).
-pub fn QuantitySeries.scale_i64_in_place(mut s: QuantitySeries, factor: i64) fails { Undefined } {
+pub fn QuantitySeries.scale_i64_in_place(mut s: QuantitySeries, factor: i64) fails { quantity.Undefined } {
     let n = s.mantissas.len()
     if factor == 1 {
         return
@@ -245,7 +245,7 @@ pub fn QuantitySeries.scale_i64_in_place(mut s: QuantitySeries, factor: i64) fai
 
 /// Elementwise addition of two series with identical unit, scale, and length.
 /// Uses a branchless fast path when `a.max_abs + b.max_abs <= i64.MAX`.
-pub fn QuantitySeries.add_series(a: QuantitySeries, b: QuantitySeries) -> QuantitySeries fails { Undefined } {
+pub fn QuantitySeries.add_series(a: QuantitySeries, b: QuantitySeries) -> QuantitySeries fails { quantity.Undefined } {
     if a.unit != b.unit || a.scale != b.scale {
         fail .KindMismatch
     }
@@ -277,7 +277,7 @@ pub fn QuantitySeries.add_series(a: QuantitySeries, b: QuantitySeries) -> Quanti
 
 /// Elementwise subtraction of two series with identical unit, scale, and length.
 /// Uses a branchless fast path when `a.max_abs + b.max_abs <= i64.MAX`.
-pub fn QuantitySeries.sub_series(a: QuantitySeries, b: QuantitySeries) -> QuantitySeries fails { Undefined } {
+pub fn QuantitySeries.sub_series(a: QuantitySeries, b: QuantitySeries) -> QuantitySeries fails { quantity.Undefined } {
     if a.unit != b.unit || a.scale != b.scale {
         fail .KindMismatch
     }
@@ -309,16 +309,16 @@ pub fn QuantitySeries.sub_series(a: QuantitySeries, b: QuantitySeries) -> Quanti
 
 /// Exact weighted sum (dot product) `sum(s[i] * weights[i])`, e.g. portfolio valuation or VWAP numerator.
 /// Accumulates in `i64` registers and promotes to `BigInt` on overflow — 100% exact.
-pub fn QuantitySeries.dot_i64(s: QuantitySeries, weights: [i64]) -> Quantity fails { Undefined } {
+pub fn QuantitySeries.dot_i64(s: QuantitySeries, weights: [i64]) -> quantity.Quantity fails { quantity.Undefined } {
     let n = s.mantissas.len()
     if n != weights.len() {
         fail .OutOfDomain
     }
     if n == 0 {
-        return Quantity.zero(s.unit.clone())
+        return quantity.Quantity.zero(s.unit.clone())
     }
     let acc: i64 = 0
-    let big: Option<BigInt> = .None
+    let big: Option<quantity.BigInt> = .None
     for i in 0..n {
         let m = s.mantissas[i]
         let w = weights[i]
@@ -326,8 +326,8 @@ pub fn QuantitySeries.dot_i64(s: QuantitySeries, weights: [i64]) -> Quantity fai
             let prod = m * w
             if (acc > SERIES_ACC_LIMIT && prod > 0) || (acc < -SERIES_ACC_LIMIT && prod < 0) {
                 let cur = match big {
-                    .Some(b) => b.add(BigInt.from_i64(acc)).add(BigInt.from_i64(prod)),
-                    .None => BigInt.from_i64(acc).add(BigInt.from_i64(prod)),
+                    .Some(b) => b.add(quantity.BigInt.from_i64(acc)).add(quantity.BigInt.from_i64(prod)),
+                    .None => quantity.BigInt.from_i64(acc).add(quantity.BigInt.from_i64(prod)),
                 }
                 big = .Some(cur)
                 acc = 0
@@ -335,28 +335,28 @@ pub fn QuantitySeries.dot_i64(s: QuantitySeries, weights: [i64]) -> Quantity fai
                 acc = acc + prod
             }
         } else {
-            let prod_big = BigInt.from_i64(m).mul(BigInt.from_i64(w))
+            let prod_big = quantity.BigInt.from_i64(m).mul(quantity.BigInt.from_i64(w))
             let cur = match big {
-                .Some(b) => b.add(BigInt.from_i64(acc)).add(prod_big),
-                .None => BigInt.from_i64(acc).add(prod_big),
+                .Some(b) => b.add(quantity.BigInt.from_i64(acc)).add(prod_big),
+                .None => quantity.BigInt.from_i64(acc).add(prod_big),
             }
             big = .Some(cur)
             acc = 0
         }
     }
     let total_amt = match big {
-        .None => Decimal.make_i64(acc, s.scale),
-        .Some(b) => Decimal.make(b.add(BigInt.from_i64(acc)), s.scale),
+        .None => quantity.Decimal.make_i64(acc, s.scale),
+        .Some(b) => quantity.Decimal.make(b.add(quantity.BigInt.from_i64(acc)), s.scale),
     }
-    Quantity { unit: s.unit.clone(), amount: total_amt }
+    quantity.Quantity { unit: s.unit.clone(), amount: total_amt }
 }
 
 /// Exact bulk conversion to another unit and scale, computing the conversion factor once for the entire series.
-pub fn QuantitySeries.convert(s: QuantitySeries, target: Unit, target_scale: i64) -> QuantitySeries fails { Undefined } {
+pub fn QuantitySeries.convert(s: QuantitySeries, target: quantity.Unit, target_scale: i64) -> QuantitySeries fails { quantity.Undefined } {
     if !s.unit.same_kind(target) {
         fail .KindMismatch
     }
-    let factor = s.unit.factor.div(target.factor)?.mul(Rat.pow10(s.scale - target_scale))
+    let factor = s.unit.factor.div(target.factor)?.mul(quantity.Rat.pow10(s.scale - target_scale))
     let n = s.mantissas.len()
     let out = Vec.with_capacity<i64>(n)
     // Fast integer-factor path (e.g. km -> m, m -> mm, EUR -> cents)
@@ -387,7 +387,7 @@ pub fn QuantitySeries.convert(s: QuantitySeries, target: Unit, target_scale: i64
     // General exact rational factor path
     let new_max: u64 = 0
     for i in 0..n {
-        let r = Rat.from_i64(s.mantissas[i]).mul(factor)
+        let r = quantity.Rat.from_i64(s.mantissas[i]).mul(factor)
         if !r.den.is_one() {
             fail .OutOfDomain
         }
@@ -404,13 +404,13 @@ pub fn QuantitySeries.convert(s: QuantitySeries, target: Unit, target_scale: i64
 }
 
 /// Materialize all elements as a `Vec<Quantity>`.
-pub fn QuantitySeries.to_quantities(s: QuantitySeries) -> Vec<Quantity> {
+pub fn QuantitySeries.to_quantities(s: QuantitySeries) -> Vec<quantity.Quantity> {
     let n = s.mantissas.len()
-    let out = Vec.with_capacity<Quantity>(n)
+    let out = Vec.with_capacity<quantity.Quantity>(n)
     for i in 0..n {
-        out.push(Quantity {
+        out.push(quantity.Quantity {
             unit: s.unit.clone(),
-            amount: Decimal.make_i64(s.mantissas[i], s.scale),
+            amount: quantity.Decimal.make_i64(s.mantissas[i], s.scale),
         })
     }
     out
@@ -423,16 +423,16 @@ pub fn QuantitySeries.to_quantities(s: QuantitySeries) -> Vec<Quantity> {
 /// Exact `sum()` widens directly into `i64` with 4-way unrolled NEON `saddl` SIMD — **zero overflow checks needed**
 /// for up to 4.29 billion elements!
 pub struct CompactSeries {
-    pub unit: Unit,
+    pub unit: quantity.Unit,
     pub scale: i64,
     pub mantissas: Vec<i32>,
 }
 
-pub fn CompactSeries.new(move unit: Unit, scale: i64) -> CompactSeries {
+pub fn CompactSeries.new(move unit: quantity.Unit, scale: i64) -> CompactSeries {
     CompactSeries { unit, scale, mantissas: [] }
 }
 
-pub fn CompactSeries.with_capacity(move unit: Unit, scale: i64, cap: u64) -> CompactSeries {
+pub fn CompactSeries.with_capacity(move unit: quantity.Unit, scale: i64, cap: u64) -> CompactSeries {
     CompactSeries { unit, scale, mantissas: Vec.with_capacity<i32>(cap) }
 }
 
@@ -444,13 +444,13 @@ pub fn CompactSeries.push_mantissa(mut s: CompactSeries, m: i32) {
     s.mantissas.push(m)
 }
 
-pub fn CompactSeries.get(s: CompactSeries, idx: u64) -> Option<Quantity> {
+pub fn CompactSeries.get(s: CompactSeries, idx: u64) -> Option<quantity.Quantity> {
     if idx >= s.mantissas.len() {
         return .None
     }
-    .Some(Quantity {
+    .Some(quantity.Quantity {
         unit: s.unit.clone(),
-        amount: Decimal.make_i64(s.mantissas[idx].to_i64(), s.scale),
+        amount: quantity.Decimal.make_i64(s.mantissas[idx].to_i64(), s.scale),
     })
 }
 
@@ -478,17 +478,17 @@ priv fn compact_sum_range(m: [i32], start: u64, end: u64) -> i64 {
 }
 
 /// 100% exact sum using 4-way unrolled widening `i32 -> i64` NEON SIMD (zero overflow up to 4.29B elements!).
-pub fn CompactSeries.sum(s: CompactSeries) -> Quantity {
+pub fn CompactSeries.sum(s: CompactSeries) -> quantity.Quantity {
     let n = s.mantissas.len()
     if n == 0 {
-        return Quantity.zero(s.unit.clone())
+        return quantity.Quantity.zero(s.unit.clone())
     }
     let total = compact_sum_range(s.mantissas.view_of(), 0, n)
-    Quantity { unit: s.unit.clone(), amount: Decimal.make_i64(total, s.scale) }
+    quantity.Quantity { unit: s.unit.clone(), amount: quantity.Decimal.make_i64(total, s.scale) }
 }
 
 /// Elementwise exact addition of two `CompactSeries` into a widened `QuantitySeries` (`i64`, zero overflow possible!).
-pub fn CompactSeries.add_to_series(a: CompactSeries, b: CompactSeries) -> QuantitySeries fails { Undefined } {
+pub fn CompactSeries.add_to_series(a: CompactSeries, b: CompactSeries) -> QuantitySeries fails { quantity.Undefined } {
     if a.unit != b.unit || a.scale != b.scale {
         fail .KindMismatch
     }
@@ -509,7 +509,7 @@ pub fn CompactSeries.add_to_series(a: CompactSeries, b: CompactSeries) -> Quanti
 }
 
 /// Multi-core parallel exact sum over `QuantitySeries` using `std.tasks.par_map` (saturates memory bandwidth).
-pub fn QuantitySeries.sum_par(s: QuantitySeries) -> Quantity needs { std.tasks.Tasks } {
+pub fn QuantitySeries.sum_par(s: QuantitySeries) -> quantity.Quantity needs { std.tasks.Tasks } {
     let n = s.mantissas.len()
     if n < 65536 || (s.max_abs > 0 && s.max_abs > (std.i64.MAX.to_u64() / n)) {
         return s.sum()
@@ -549,12 +549,12 @@ pub fn QuantitySeries.sum_par(s: QuantitySeries) -> Quantity needs { std.tasks.T
     for p in partials {
         total = total + p
     }
-    Quantity { unit: s.unit.clone(), amount: Decimal.make_i64(total, s.scale) }
+    quantity.Quantity { unit: s.unit.clone(), amount: quantity.Decimal.make_i64(total, s.scale) }
 }
 
 
 /// Multi-core parallel exact sum over 4-byte `CompactSeries` using `std.tasks.par_map`.
-pub fn CompactSeries.sum_par(s: CompactSeries) -> Quantity needs { std.tasks.Tasks } {
+pub fn CompactSeries.sum_par(s: CompactSeries) -> quantity.Quantity needs { std.tasks.Tasks } {
     let n = s.mantissas.len()
     if n < 65536 {
         return s.sum()
@@ -575,13 +575,13 @@ pub fn CompactSeries.sum_par(s: CompactSeries) -> Quantity needs { std.tasks.Tas
     for p in partials {
         total = total + p
     }
-    Quantity { unit: s.unit.clone(), amount: Decimal.make_i64(total, s.scale) }
+    quantity.Quantity { unit: s.unit.clone(), amount: quantity.Decimal.make_i64(total, s.scale) }
 }
 
 /// Sparse exact escape entry for an outlier slot in a `QuantityBlock`.
 pub struct EscapedSlot {
     pub idx: u8,
-    pub val: Quantity,
+    pub val: quantity.Quantity,
 }
 
 /// 64-slot adaptive unit-and-scale-factored exact block (`Block64`).
@@ -589,7 +589,7 @@ pub struct EscapedSlot {
 /// any slot with a mixed unit, finer scale, or >64-bit mantissa sets its bit in `escape_mask` and spills
 /// losslessly into `escapes` without de-optimizing the rest of the block or series.
 pub struct QuantityBlock {
-    pub unit: Unit,
+    pub unit: quantity.Unit,
     pub scale: i64,
     pub escape_mask: u64,
     pub len: u64,
@@ -598,7 +598,7 @@ pub struct QuantityBlock {
     pub escapes: Vec<EscapedSlot>,
 }
 
-priv fn QuantityBlock.new(move unit: Unit, scale: i64) -> QuantityBlock {
+priv fn QuantityBlock.new(move unit: quantity.Unit, scale: i64) -> QuantityBlock {
     QuantityBlock {
         unit,
         scale,
@@ -614,13 +614,13 @@ priv fn QuantityBlock.new(move unit: Unit, scale: i64) -> QuantityBlock {
 /// Runs at unboxed SIMD speed on homogeneous blocks while seamlessly handling sparse
 /// mixed units (`1 ft` in a block of `m`), finer scales, and >64-bit `BigInt` outliers.
 pub struct AdaptiveSeries {
-    pub unit: Unit,
+    pub unit: quantity.Unit,
     pub scale: i64,
     pub blocks: Vec<QuantityBlock>,
     pub total_len: u64,
 }
 
-pub fn AdaptiveSeries.new(move unit: Unit, scale: i64) -> AdaptiveSeries {
+pub fn AdaptiveSeries.new(move unit: quantity.Unit, scale: i64) -> AdaptiveSeries {
     AdaptiveSeries {
         unit,
         scale,
@@ -665,7 +665,7 @@ priv fn block_pow10_i64(e: u64) -> i64 {
 
 /// Push any exact `Quantity`: stores unboxed in the dense `[i64; 64]` lane when `(unit, scale)` fits,
 /// otherwise sets the slot's `escape_mask` bit and spills only that slot to `escapes`.
-pub fn AdaptiveSeries.push(mut s: AdaptiveSeries, q: Quantity) {
+pub fn AdaptiveSeries.push(mut s: AdaptiveSeries, q: quantity.Quantity) {
     let bi = s.ensure_block()
     let idx = s.blocks[bi].len
     if q.unit == s.blocks[bi].unit {
@@ -701,11 +701,11 @@ pub fn AdaptiveSeries.push(mut s: AdaptiveSeries, q: Quantity) {
 
 /// 100% exact sum across all blocks: 4-way unrolled SIMD over dense `[i64; 64]` lanes
 /// plus exact `Quantity.add_assign` only for escaped outlier slots.
-pub fn AdaptiveSeries.sum(s: AdaptiveSeries) -> Quantity fails { Undefined } {
+pub fn AdaptiveSeries.sum(s: AdaptiveSeries) -> quantity.Quantity fails { quantity.Undefined } {
     if s.total_len == 0 {
-        return Quantity.zero(s.unit.fast_clone())
+        return quantity.Quantity.zero(s.unit.fast_clone())
     }
-    let dense_total = BigInt.zero()
+    let dense_total = quantity.BigInt.zero()
     let fast_acc: i64 = 0
     let fast_used = false
     let safe_limit: i64 = 4000000000000000000 // 4 * 10^18
@@ -737,27 +737,27 @@ pub fn AdaptiveSeries.sum(s: AdaptiveSeries) -> Quantity fails { Undefined } {
                 fast_acc = fast_acc + bsum
             } else {
                 if !fast_used {
-                    dense_total = BigInt.from_i64(fast_acc)
+                    dense_total = quantity.BigInt.from_i64(fast_acc)
                     fast_acc = 0
                     fast_used = true
                 }
-                dense_total = dense_total.add(BigInt.from_i64(bsum))
+                dense_total = dense_total.add(quantity.BigInt.from_i64(bsum))
             }
         } else {
             if !fast_used {
-                dense_total = BigInt.from_i64(fast_acc)
+                dense_total = quantity.BigInt.from_i64(fast_acc)
                 fast_acc = 0
                 fast_used = true
             }
             for i in 0..n {
-                dense_total = dense_total.add(BigInt.from_i64(blk.lanes[i]))
+                dense_total = dense_total.add(quantity.BigInt.from_i64(blk.lanes[i]))
             }
         }
     }
     let result = if !fast_used {
-        Quantity { unit: s.unit.fast_clone(), amount: Decimal.make_i64(fast_acc, s.scale) }
+        quantity.Quantity { unit: s.unit.fast_clone(), amount: quantity.Decimal.make_i64(fast_acc, s.scale) }
     } else {
-        Quantity { unit: s.unit.fast_clone(), amount: Decimal.make(move dense_total, s.scale) }
+        quantity.Quantity { unit: s.unit.fast_clone(), amount: quantity.Decimal.make(move dense_total, s.scale) }
     }
     for bi in 0..nb {
         if s.blocks[bi].escape_mask != 0 {
@@ -771,7 +771,7 @@ pub fn AdaptiveSeries.sum(s: AdaptiveSeries) -> Quantity fails { Undefined } {
 
 /// Multi-core parallel exact sum over `AdaptiveSeries` blocks using `std.tasks.par_map`.
 /// Homogeneous dense lanes are summed in parallel across 16 chunks; sparse escaped outliers are folded exactly.
-pub fn AdaptiveSeries.sum_par(s: AdaptiveSeries) -> Quantity needs { std.tasks.Tasks } fails { Undefined } {
+pub fn AdaptiveSeries.sum_par(s: AdaptiveSeries) -> quantity.Quantity needs { std.tasks.Tasks } fails { quantity.Undefined } {
     let nb = s.blocks.len()
     if nb < 1024 {
         return s.sum()?
@@ -786,7 +786,7 @@ pub fn AdaptiveSeries.sum_par(s: AdaptiveSeries) -> Quantity needs { std.tasks.T
         start = end
     }
     let partials = std.tasks.par_map(ranges.view_of(), |rng| {
-        let acc = BigInt.zero()
+        let acc = quantity.BigInt.zero()
         let fast: i64 = 0
         let used_big = false
         let safe_limit: i64 = 4000000000000000000
@@ -816,30 +816,30 @@ pub fn AdaptiveSeries.sum_par(s: AdaptiveSeries) -> Quantity needs { std.tasks.T
                     fast = fast + bsum
                 } else {
                     if !used_big {
-                        acc = BigInt.from_i64(fast)
+                        acc = quantity.BigInt.from_i64(fast)
                         fast = 0
                         used_big = true
                     }
-                    acc = acc.add(BigInt.from_i64(bsum))
+                    acc = acc.add(quantity.BigInt.from_i64(bsum))
                 }
             } else {
                 if !used_big {
-                    acc = BigInt.from_i64(fast)
+                    acc = quantity.BigInt.from_i64(fast)
                     fast = 0
                     used_big = true
                 }
                 for i in 0..n {
-                    acc = acc.add(BigInt.from_i64(blk.lanes[i]))
+                    acc = acc.add(quantity.BigInt.from_i64(blk.lanes[i]))
                 }
             }
         }
-        if used_big { acc } else { BigInt.from_i64(fast) }
+        if used_big { acc } else { quantity.BigInt.from_i64(fast) }
     })
-    let dense_total = BigInt.zero()
+    let dense_total = quantity.BigInt.zero()
     for p in partials {
         dense_total = dense_total.add(p)
     }
-    let result = Quantity { unit: s.unit.fast_clone(), amount: Decimal.make(move dense_total, s.scale) }
+    let result = quantity.Quantity { unit: s.unit.fast_clone(), amount: quantity.Decimal.make(move dense_total, s.scale) }
     for bi in 0..nb {
         if s.blocks[bi].escape_mask != 0 {
             for e in s.blocks[bi].escapes {
