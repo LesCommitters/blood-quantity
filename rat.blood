@@ -211,10 +211,30 @@ pub fn strip_factor(p: u64, d: BigInt) -> (u64, BigInt) {
 }
 
 /// Strip factors of 2 and 5 from d: returns (twos, fives, rest).
-/// Strips whole trailing base-10^9 zero limbs in O(k) and strips factors in chunks.
+/// Zero-allocation u64 fast path for small BigInts; O(k) trailing zero-limb stripping for big.
 pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
     if d.is_zero() {
         return (0, 0, BigInt.zero())
+    }
+    if d.limbs.len() == 0 {
+        let v: u64 = (if d.small < 0 { -d.small } else { d.small }).to_u64()
+        let twos: u64 = 0
+        let fives: u64 = 0
+        while v % 10 == 0 {
+            v = v / 10
+            twos = twos + 1
+            fives = fives + 1
+        }
+        while v % 2 == 0 {
+            v = v / 2
+            twos = twos + 1
+        }
+        while v % 5 == 0 {
+            v = v / 5
+            fives = fives + 1
+        }
+        let rest_i = if d.small < 0 { -(v.to_i64()) } else { v.to_i64() }
+        return (twos, fives, BigInt.from_i64(rest_i))
     }
     // Strip trailing zero limbs (each is 10^9 = 2^9 * 5^9)
     let z: u64 = 0
@@ -224,15 +244,25 @@ pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
     let twos: u64 = z * 9
     let fives: u64 = z * 9
     let cur = if z > 0 {
-        let rest_limbs = Vec.with_capacity<u32>(d.limbs.len() - z)
-        for i in z..d.limbs.len() {
-            rest_limbs.push(d.limbs[i])
+        let rem_len = d.limbs.len() - z
+        if rem_len <= 2 {
+            let mag: i64 = d.limbs[z].to_i64() + (if rem_len == 2 { d.limbs[z + 1].to_i64() * 1000000000 } else { 0 })
+            BigInt.from_i64(if d.neg { -mag } else { mag })
+        } else {
+            let rest_limbs = Vec.with_capacity<u32>(rem_len)
+            for i in z..d.limbs.len() {
+                rest_limbs.push(d.limbs[i])
+            }
+            BigInt { small: 0, neg: d.neg, limbs: rest_limbs }
         }
-        BigInt { neg: d.neg, limbs: rest_limbs }
     } else {
         d.clone()
     }
-    // Strip chunks of 2^9 = 512, then single 2s
+    // If cur became small, finish in u64 registers
+    if cur.limbs.len() == 0 {
+        let (t2, f2, r2) = strip25(cur)
+        return (twos + t2, fives + f2, r2)
+    }
     while cur.limbs.len() > 0 && cur.limbs[0] % 512 == 0 {
         cur = cur.div_u64(512)
         twos = twos + 9
@@ -241,7 +271,6 @@ pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
         cur = cur.div_u64(2)
         twos = twos + 1
     }
-    // Strip chunks of 5^9 = 1953125, then single 5s
     while cur.limbs.len() > 0 && cur.limbs[0] % 1953125 == 0 {
         cur = cur.div_u64(1953125)
         fives = fives + 9
@@ -249,6 +278,10 @@ pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
     while cur.limbs.len() > 0 && cur.limbs[0] % 5 == 0 {
         cur = cur.div_u64(5)
         fives = fives + 1
+    }
+    if cur.limbs.len() == 0 {
+        let (t2, f2, r2) = strip25(cur)
+        return (twos + t2, fives + f2, r2)
     }
     (twos, fives, cur)
 }

@@ -211,6 +211,10 @@ priv fn parse_spec_unit(v: quantity.Vocabulary, raw: str) -> Option<quantity.Uni
     if t.len() == 0 || t == "1" {
         return .Some(quantity.Unit.one())
     }
+    // Fast path: direct symbol lookup before any split/replace allocations
+    if v.unit(t) is .Some(u) {
+        return .Some(u)
+    }
     if t == "rad" {
         return .Some(quantity.Unit { kind: quantity.Kind.one(), factor: quantity.Rat.one(), kind_tag: .Some("plane angle") })
     }
@@ -2627,40 +2631,99 @@ priv fn format_got_str(got: SpecOutcome) -> str {
     }
 }
 
-priv fn eval_chunk(chunk: str) -> ChunkResult {
-    let v = quantity.si.spec_vocabulary()
-    let si_v = quantity.si.vocabulary()
+@derive(Copy)
+priv struct ByteRange {
+    start: u64,
+    end: u64,
+}
+
+priv fn case_passes_parsed(
+    got: SpecOutcome,
+    exp_opt: Option<std.json.Cursor>,
+    lvls_opt: Option<std.json.Cursor>,
+    refusable: bool,
+) -> bool {
+    if exp_opt is .Some(exp) {
+        if outcome_matches_json(got, exp, refusable) {
+            return true
+        }
+    }
+    if lvls_opt is .Some(lvls) {
+        let profile_levels: [str; 6] = [
+            "decimal-amounts",
+            "integer-exponents",
+            "rational-only",
+            "no-complex",
+            "no-calendar",
+            "no-logarithmic",
+        ]
+        for lvl in profile_levels {
+            if (lvls.opt_field(lvl) ?? .None) is .Some(alt) {
+                if outcome_matches_json(got, alt, refusable) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn eval_byte_range(bytes: [u8], v: quantity.Vocabulary, si_v: quantity.Vocabulary, range: ByteRange) -> ChunkResult {
     let total: u64 = 0
     let passed: u64 = 0
     let failed: u64 = 0
     let msgs: Vec<str> = []
-    for line in chunk.lines() {
-        if line.len() == 0 {
-            continue
+    let pos = range.start
+    while pos < range.end {
+        let line_end = pos
+        while line_end < range.end && bytes[line_end] != '\n' {
+            line_end = line_end + 1
         }
-        total = total + 1
-        let doc = std.json.Cursor.new(std.bytes.of_str(line).view_of())
-        let got = eval_case(v, si_v, doc)
-        if case_passes(got, doc) {
-            passed = passed + 1
-        } else {
-            failed = failed + 1
-            if msgs.len() < 20 {
-                let about = (doc.opt_str("about") ?? .None) ?? "<no about>"
-                let op = (doc.opt_str("op") ?? .None) ?? "?"
-                msgs.push("FAIL [$op] $about -> got ${format_got_str(got)}")
+        let eff_end = line_end
+        if eff_end > pos && bytes[eff_end - 1] == '\r' {
+            eff_end = eff_end - 1
+        }
+        if eff_end > pos {
+            total = total + 1
+            let doc = std.json.Cursor.new(bytes[pos..eff_end])
+            // Single-pass top-level JSON scan for expect, levels, refusable
+            let exp_opt: Option<std.json.Cursor> = .None
+            let lvls_opt: Option<std.json.Cursor> = .None
+            let refusable = false
+            let scan = doc
+            while (scan.next_field() ?? .None) is .Some(f) {
+                let k = f.key_raw
+                if k == b"expect" {
+                    exp_opt = .Some(f.value)
+                } else if k == b"levels" {
+                    lvls_opt = .Some(f.value)
+                } else if k == b"refusable" {
+                    refusable = f.value.as_bool() ?? false
+                }
+            }
+            let got = eval_case(v, si_v, doc)
+            if case_passes_parsed(got, exp_opt, lvls_opt, refusable) {
+                passed = passed + 1
+            } else {
+                failed = failed + 1
+                if msgs.len() < 20 {
+                    let about = (doc.opt_str("about") ?? .None) ?? "<no about>"
+                    let op = (doc.opt_str("op") ?? .None) ?? "?"
+                    msgs.push("FAIL [$op] $about -> got ${format_got_str(got)}")
+                }
             }
         }
+        pos = if line_end < range.end { line_end + 1 } else { range.end }
     }
     ChunkResult { total, passed, failed, msgs }
 }
 
-priv fn split_jsonl_chunks(content: str, num_chunks: u64) -> Vec<str> {
-    let n = content.len()
+priv fn split_byte_ranges(bytes: [u8], num_chunks: u64) -> Vec<ByteRange> {
+    let n = bytes.len()
     if n == 0 || num_chunks <= 1 {
-        return [content.clone()]
+        return [ByteRange { start: 0, end: n }]
     }
-    let chunks = Vec.with_capacity<str>(num_chunks)
+    let ranges = Vec.with_capacity<ByteRange>(num_chunks)
     let step = (n + num_chunks - 1) / num_chunks
     let start: u64 = 0
     while start < n {
@@ -2668,7 +2731,7 @@ priv fn split_jsonl_chunks(content: str, num_chunks: u64) -> Vec<str> {
         if end >= n {
             end = n
         } else {
-            while end < n && content.byte(end) != '\n' {
+            while end < n && bytes[end] != '\n' {
                 end = end + 1
             }
             if end < n {
@@ -2676,15 +2739,15 @@ priv fn split_jsonl_chunks(content: str, num_chunks: u64) -> Vec<str> {
             }
         }
         if end > start {
-            chunks.push(content[start..end].clone())
+            ranges.push(ByteRange { start, end })
         }
         start = end
     }
-    chunks
+    ranges
 }
 
 /// Run a quantity-spec JSONL suite file and report conformance results.
-pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 0 {
@@ -2697,13 +2760,15 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         } else {
             20
         }
-        let content = std.sys.Fs.read_text(path)?
+        let content_bytes = std.sys.Fs.read(path)?
+        let v = quantity.si.spec_vocabulary()
+        let si_v = quantity.si.vocabulary()
         let total: u64 = 0
         let passed: u64 = 0
         let failed: u64 = 0
         let shown: u64 = 0
-        if content.len() < 65536 {
-            let r = eval_chunk(content)
+        if content_bytes.len() < 65536 {
+            let r = eval_byte_range(content_bytes.view_of(), v, si_v, ByteRange { start: 0, end: content_bytes.len() })
             total = r.total
             passed = r.passed
             failed = r.failed
@@ -2714,9 +2779,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
                 }
             }
         } else {
-            let chunks = split_jsonl_chunks(content, 64)
+            let ranges = split_byte_ranges(content_bytes.view_of(), 64)
             let results = provide { std.tasks.PoolTasks } {
-                std.tasks.par_map(chunks, eval_chunk)
+                std.tasks.par_map(ranges, { (r: ByteRange) -> ChunkResult =>
+                    eval_byte_range(content_bytes.view_of(), v, si_v, r)
+                })
             }
             for r in results {
                 total = total + r.total

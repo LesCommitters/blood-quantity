@@ -42,11 +42,31 @@ pub struct DimDef {
     pub units: Vec<UnitDef>,
 }
 
-/// A vocabulary: its symbols (the jargon table) and its declared base dimensions.
-@derive(Eq)
+/// A vocabulary: its symbols (the jargon table), its declared base dimensions,
+/// and an O(1) hash-map index for fast symbol lookup (including µ/μ aliases).
 pub struct Vocabulary {
     pub jargon: Vec<JargonEntry>,
     pub bases: Vec<str>,
+    pub index: Map<str, Unit>,
+}
+
+impl std.Eq for Vocabulary {
+    pub fn eq(a: Vocabulary, b: Vocabulary) -> bool {
+        a.jargon == b.jargon && a.bases == b.bases
+    }
+}
+
+priv fn build_vocab_index(table: [JargonEntry]) -> Map<str, Unit> {
+    let m = Map.new<str, Unit>()
+    for e in table {
+        let _ = m.insert(e.symbol.clone(), e.unit.clone())
+        if e.symbol.contains("µ") {
+            let _ = m.insert(e.symbol.replace("µ", "μ"), e.unit.clone())
+        } else if e.symbol.contains("μ") {
+            let _ = m.insert(e.symbol.replace("μ", "µ"), e.unit.clone())
+        }
+    }
+    m
 }
 
 priv fn is_all_digits(s: str) -> bool {
@@ -146,31 +166,17 @@ pub fn Vocabulary.new(defs: [DimDef]) -> Vocabulary fails { Error } {
     if !jargon_valid(table.view_of()) {
         fail Error.new("a symbol is declared twice")
     }
-    Vocabulary { jargon: table, bases }
+    let index = build_vocab_index(table.view_of())
+    Vocabulary { jargon: table, bases, index }
 }
 
 pub fn Vocabulary.empty() -> Vocabulary {
-    Vocabulary { jargon: [], bases: [] }
+    Vocabulary { jargon: [], bases: [], index: Map.new<str, Unit>() }
 }
 
-/// The unit of a symbol (treating micro sign U+00B5 `µ` and Greek mu U+03BC `μ` as equivalent on lookup).
+/// The unit of a symbol in O(1) (micro sign U+00B5 `µ` and Greek mu U+03BC `μ` are pre-indexed).
 pub fn Vocabulary.unit(v: Vocabulary, sym: str) -> Option<Unit> {
-    if jargon_lookup(v.jargon.view_of(), sym) is .Some(u) {
-        return .Some(u)
-    }
-    if sym.contains("μ") {
-        let swapped = sym.replace("μ", "µ")
-        if jargon_lookup(v.jargon.view_of(), swapped) is .Some(u) {
-            return .Some(u)
-        }
-    }
-    if sym.contains("µ") {
-        let swapped = sym.replace("µ", "μ")
-        if jargon_lookup(v.jargon.view_of(), swapped) is .Some(u) {
-            return .Some(u)
-        }
-    }
-    .None
+    v.index.get_cloned(sym)
 }
 
 /// The unit of a symbol, checked to have kind `k`.
@@ -183,8 +189,11 @@ pub fn Vocabulary.unit_of(v: Vocabulary, sym: str, k: Kind) -> Option<Unit> {
     }
 }
 
-/// Parse a unit expression using this vocabulary's symbols.
+/// Parse a unit expression using this vocabulary's symbols (O(1) fast path for single symbols).
 pub fn Vocabulary.parse_unit(v: Vocabulary, text: str) -> Option<Unit> {
+    if v.index.get_cloned(text) is .Some(u) {
+        return .Some(u)
+    }
     Unit.parse(v.jargon.view_of(), v.bases.view_of(), text)
 }
 
@@ -277,7 +286,8 @@ pub fn Vocabulary.merge(a: Vocabulary, b: Vocabulary) -> Vocabulary fails { Erro
             bases.push(name.clone())
         }
     }
-    Vocabulary { jargon: table, bases }
+    let index = build_vocab_index(table.view_of())
+    Vocabulary { jargon: table, bases, index }
 }
 
 /// All symbols naming a unit, in declaration order.

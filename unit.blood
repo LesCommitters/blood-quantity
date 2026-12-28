@@ -100,10 +100,22 @@ priv fn pow10_limb_exp(v: u32) -> Option<i64> {
 }
 
 priv fn bigint_pow10_exp(n: BigInt) -> Option<i64> {
-    let len = n.limbs.len()
-    if len == 0 {
-        return .None
+    if n.limbs.len() == 0 {
+        if n.small <= 0 {
+            return .None
+        }
+        let v = n.small
+        let e: i64 = 0
+        while v >= 10 {
+            if v % 10 != 0 {
+                return .None
+            }
+            v = v / 10
+            e = e + 1
+        }
+        return if v == 1 { .Some(e) } else { .None }
     }
+    let len = n.limbs.len()
     for i in 0..(len - 1) {
         if n.limbs[i] != 0 {
             return .None
@@ -164,6 +176,13 @@ pub fn jargon_lookup(jargon: [JargonEntry], sym: str) -> Option<Unit> {
         if e.symbol == sym {
             return .Some(e.unit.clone())
         }
+    }
+    // Only check µ/μ equivalence if sym contains a non-ASCII byte (>= 0x80)
+    let has_non_ascii = for i in 0..sym.len() {
+        if sym.byte(i) >= 128 { break true }
+    } else { false }
+    if !has_non_ascii {
+        return .None
     }
     if sym.contains("μ") {
         let swapped = sym.replace("μ", "µ")
