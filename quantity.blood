@@ -354,6 +354,20 @@ pub fn Quantity.sub(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
             }
             return Quantity { unit: Unit.Pow10 { kind: k1, exp: e1 }, amount: amt }
         },
+        (.Pow10 { kind: k1, exp: 0 }, .SmallRat { kind: k2, num: n2, den: 1 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            return Quantity { unit: Unit.Pow10 { kind: k1, exp: 0 }, amount: x.amount.sub(y.amount.mul_i64(n2)) }
+        },
+        (.SmallRat { kind: k1, num: n1, den: d1 }, .SmallRat { kind: k2, num: n2, den: d2 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            if n1 == n2 && d1 == d2 {
+                return Quantity { unit: Unit.SmallRat { kind: k1, num: n1, den: d1 }, amount: x.amount.sub(y.amount) }
+            }
+        },
         _ => {
             if x.unit == y.unit {
                 return Quantity { unit: x.unit.fast_clone(), amount: x.amount.sub(y.amount) }
