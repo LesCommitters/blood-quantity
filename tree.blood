@@ -1,0 +1,77 @@
+namespace quantity
+
+/// One declared child in a kind tree: child name and its parent's kind.
+@derive(Eq)
+pub struct TreeEntry {
+    pub child: str,
+    pub parent: Kind,
+}
+
+/// A kind tree: declares children flowing into parents (e.g. Fee under Cents).
+@derive(Eq)
+pub struct Tree {
+    pub entries: Vec<TreeEntry>,
+}
+
+pub fn Tree.new(move entries: Vec<TreeEntry>) -> Tree {
+    Tree { entries }
+}
+
+pub fn Tree.children(t: Tree) -> Vec<str> {
+    let out = Vec.with_capacity<str>(t.entries.len())
+    for e in t.entries {
+        out.push(e.child.clone())
+    }
+    out
+}
+
+/// A declared child's kind: its parent's kind with its own name added.
+pub fn child_kind(parent: Kind, c: str) -> Kind {
+    parent.mul(Kind.base(c))
+}
+
+/// Keep only the entries whose name satisfies `keep`.
+pub fn Kind.restrict(a: Kind, keep: str -> bool) -> Kind {
+    let out: Vec<KindEntry> = []
+    for e in a.entries {
+        if keep(e.name) {
+            out.push(KindEntry { name: e.name.clone(), exp: e.exp })
+        }
+    }
+    Kind.of_entries(out.view_of())
+}
+
+/// Drop the names in `names` (going up the tree past those children).
+pub fn Kind.drop(a: Kind, names: [str]) -> Kind {
+    let out: Vec<KindEntry> = []
+    for e in a.entries {
+        let drop_it = for n in names {
+            if n == e.name {
+                break true
+            }
+        } else {
+            false
+        }
+        if !drop_it {
+            out.push(KindEntry { name: e.name.clone(), exp: e.exp })
+        }
+    }
+    Kind.of_entries(out.view_of())
+}
+
+/// Whether `a` flows into `b` in tree `t` by dropping the declared children `dropped`.
+pub fn Kind.flows_by(a: Kind, t: Tree, dropped: [str], b: Kind) -> bool {
+    let cs = t.children()
+    for c in dropped {
+        if !cs.contains(c) {
+            return false
+        }
+    }
+    b == a.drop(dropped)
+}
+
+/// A kind's root in tree `t`: every declared child dropped.
+pub fn Kind.root(a: Kind, t: Tree) -> Kind {
+    let cs = t.children()
+    a.drop(cs.view_of())
+}

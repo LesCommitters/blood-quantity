@@ -1,0 +1,317 @@
+namespace quantity
+
+/// Common unit for an initial unit and a list of quantities of the same kind.
+pub fn common_all_unit(u: Unit, qs: [Quantity]) -> Unit fails { Undefined } {
+    let acc = u.clone()
+    for q in qs {
+        acc = common_unit(acc, q.unit)?
+    }
+    acc
+}
+
+/// Round to a whole number of quanta by a mode, in the common unit.
+pub fn Quantity.round(x: Quantity, quantum: Quantity, mode: RoundingMode) -> Quantity fails { Undefined } {
+    if x.unit.kind != quantum.unit.kind {
+        fail .KindMismatch
+    }
+    let qv = quantum.value()
+    if !qv.is_pos() {
+        fail .OutOfDomain
+    }
+    let c = common_unit(x.unit, quantum.unit)?
+    let ratio = x.value().div(qv)?
+    let n = round_rat_checked(ratio, mode)?
+    Quantity.of_value(move c, Rat.from_bigint(move n).mul(qv))?
+}
+
+pub fn Quantity.floor(x: Quantity, quantum: Quantity) -> Quantity fails { Undefined } {
+    x.round(quantum, .Floor)?
+}
+
+pub fn Quantity.ceil(x: Quantity, quantum: Quantity) -> Quantity fails { Undefined } {
+    x.round(quantum, .Ceil)?
+}
+
+pub fn Quantity.truncate(x: Quantity, quantum: Quantity) -> Quantity fails { Undefined } {
+    x.round(quantum, .ToZero)?
+}
+
+/// Sign convention for division with remainder (quantity-spec D50).
+@derive(Copy, Eq, Hash, Show)
+pub enum DivisionConvention {
+    /// Quotient rounded toward zero; remainder has sign of dividend.
+    Truncated,
+    /// Quotient rounded toward -inf; remainder has sign of divisor (Knuth).
+    Floored,
+    /// Remainder is always non-negative (Boute).
+    Euclidean,
+}
+
+/// Quotient and remainder in the common unit under the given convention: x = q * y + r.
+pub fn Quantity.divide_and_remainder_with(
+    x: Quantity,
+    y: Quantity,
+    convention: DivisionConvention,
+) -> (BigInt, Quantity) fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    let yv = y.value()
+    if yv.is_zero() {
+        fail .DivisionByZero
+    }
+    let c = common_unit(x.unit, y.unit)?
+    let ratio = x.value().div(yv)?
+    let q = match convention {
+        .Truncated => round_rat(ratio, .ToZero),
+        .Floored => round_rat(ratio, .Floor),
+        .Euclidean => if yv.is_pos() { round_rat(ratio, .Floor) } else { round_rat(ratio, .Ceil) },
+    }
+    let rem_val = x.value().sub(Rat.from_bigint(q.clone()).mul(yv))
+    let r = Quantity.of_value(move c, rem_val)?
+    (q, r)
+}
+
+/// Truncated quotient and remainder in the common unit: x = q * y + r.
+pub fn Quantity.divide_and_remainder(x: Quantity, y: Quantity) -> (BigInt, Quantity) fails { Undefined } {
+    x.divide_and_remainder_with(y, .Truncated)?
+}
+
+/// Remainder of a division under the given convention.
+pub fn Quantity.remainder_with(x: Quantity, y: Quantity, convention: DivisionConvention) -> Quantity fails { Undefined } {
+    let (_, r) = x.divide_and_remainder_with(y, convention)?
+    r
+}
+
+/// Remainder of a truncated division.
+pub fn Quantity.remainder(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    let (_, r) = x.divide_and_remainder(y)?
+    r
+}
+
+/// Decompose into whole numbers of each decreasing unit except the last, with the exact remainder in the last.
+/// Example: 1.75 h in [h, min] -> [1 h, 45 min].
+pub fn Quantity.decompose(x: Quantity, units: [Unit]) -> Vec<Quantity> fails { Undefined } {
+    if units.len() == 0 {
+        fail .OutOfDomain
+    }
+    for u in units {
+        if u.kind != x.unit.kind {
+            fail .KindMismatch
+        }
+    }
+    for i in 0..(units.len() - 1) {
+        if !(units[i + 1].factor < units[i].factor) {
+            fail .OutOfDomain
+        }
+    }
+    let out = Vec.with_capacity<Quantity>(units.len())
+    let rem = x.clone()
+    for i in 0..(units.len() - 1) {
+        let u = units[i].clone()
+        let n = round_rat(rem.value().div(u.factor)?, .ToZero)
+        let part = Quantity.make(Decimal.from_bigint(n.clone()), u.clone())
+        let c = common_unit(rem.unit, u)?
+        let next_val = rem.value().sub(Rat.from_bigint(move n).mul(u.factor))
+        rem = Quantity.of_value(move c, next_val)?
+        out.push(move part)
+    }
+    let last_unit = units[units.len() - 1].clone()
+    let last_part = rem.convert(last_unit)?
+    out.push(move last_part)
+    out
+}
+
+priv struct RemIndex {
+    idx: u64,
+    rem: BigInt,
+}
+
+/// Largest remainder method: distributes `size` integer quanta across non-negative weights `ws`.
+/// Sum of returned shares equals `size` (when sum(ws) > 0); ties break by smaller index.
+pub fn largest_remainder(size: BigInt, ws: [BigInt]) -> Vec<BigInt> fails { Undefined } {
+    let total = BigInt.zero()
+    for w in ws {
+        if w.is_neg() {
+            fail .OutOfDomain
+        }
+        total = total.add(w)
+    }
+    if total.is_zero() {
+        fail .OutOfDomain
+    }
+    let n = ws.len()
+    let floors = Vec.with_capacity<BigInt>(n)
+    let rems = Vec.with_capacity<RemIndex>(n)
+    let sum_floors = BigInt.zero()
+    for i in 0..n {
+        let prod = size.mul(ws[i])
+        let (fl, rm) = prod.div_rem(total)?
+        sum_floors = sum_floors.add(fl)
+        floors.push(move fl)
+        rems.push(RemIndex { idx: i, rem: move rm })
+    }
+    // Sort indices by descending remainder, then ascending index.
+    rems.sort_by { (a: RemIndex, b: RemIndex) -> Ordering =>
+        match b.rem.cmp(a.rem) {
+            .Equal => a.idx.cmp(b.idx),
+            other => other,
+        }
+    }
+    let left_big = size.sub(sum_floors)
+    let left = left_big.to_u64() ?? 0
+    let chosen = Set.new<u64>()
+    for i in 0..left {
+        if i < rems.len() {
+            let _ = chosen.insert(rems[i].idx)
+        }
+    }
+    let out = Vec.with_capacity<BigInt>(n)
+    for i in 0..n {
+        if chosen.contains(i) {
+            out.push(floors[i].add(BigInt.one()))
+        } else {
+            out.push(floors[i].clone())
+        }
+    }
+    out
+}
+
+/// Allocate a whole number of quanta by integer ratios (largest remainder), in the common unit.
+pub fn Quantity.allocate(x: Quantity, ratios: [u64], quantum: Quantity) -> Vec<Quantity> fails { Undefined } {
+    if x.unit.kind != quantum.unit.kind {
+        fail .KindMismatch
+    }
+    let qv = quantum.value()
+    if !qv.is_pos() {
+        fail .OutOfDomain
+    }
+    let t = x.value().div(qv)?
+    if !t.den.is_one() {
+        fail .OutOfDomain
+    }
+    let ws = Vec.with_capacity<BigInt>(ratios.len())
+    for r in ratios {
+        ws.push(BigInt.from_u64(r))
+    }
+    let shares = largest_remainder(t.num.abs(), ws.view_of())?
+    let c = common_unit(x.unit, quantum.unit)?
+    let neg = t.num.is_neg()
+    let out = Vec.with_capacity<Quantity>(shares.len())
+    for s in shares {
+        let signed = if neg { s.neg() } else { s.clone() }
+        let part = Quantity.of_value(c.clone(), Rat.from_bigint(move signed).mul(qv))?
+        out.push(move part)
+    }
+    out
+}
+
+/// Split into `parts` equal quanta shares (largest remainder).
+pub fn Quantity.split(x: Quantity, parts: u64, quantum: Quantity) -> Vec<Quantity> fails { Undefined } {
+    if parts == 0 {
+        fail .OutOfDomain
+    }
+    let ratios = Vec.filled<u64>(parts, 1)
+    x.allocate(ratios.view_of(), quantum)?
+}
+
+/// Partition into bands at strictly increasing positive breakpoints (e.g. tax brackets).
+/// Bands preserve the sign of x and sum exactly to x.
+pub fn Quantity.partition(x: Quantity, breakpoints: [Quantity]) -> Vec<Quantity> fails { Undefined } {
+    for bp in breakpoints {
+        if bp.unit.kind != x.unit.kind {
+            fail .KindMismatch
+        }
+    }
+    let lower = Rat.zero()
+    for bp in breakpoints {
+        let bv = bp.value()
+        if !(lower < bv) {
+            fail .OutOfDomain
+        }
+        lower = bv
+    }
+    let c = common_all_unit(x.unit, breakpoints)?
+    let xv = x.value()
+    let neg = xv.is_neg()
+    let mag = xv.abs()
+    let out = Vec.with_capacity<Quantity>(breakpoints.len() + 1)
+    let lo = Rat.zero()
+    for bp in breakpoints {
+        let hi = bp.value()
+        let diff = if mag < hi { mag.sub(lo) } else { hi.sub(lo) }
+        let band = if diff.is_neg() { Rat.zero() } else { move diff }
+        let signed = if neg { band.neg() } else { move band }
+        out.push(Quantity.of_value(c.clone(), signed)?)
+        lo = hi
+    }
+    let rest_diff = mag.sub(lo)
+    let rest = if rest_diff.is_neg() { Rat.zero() } else { move rest_diff }
+    let signed_rest = if neg { rest.neg() } else { move rest }
+    out.push(Quantity.of_value(move c, signed_rest)?)
+    out
+}
+
+/// Prorate: x * (part / whole), rounded to a whole number of quanta by `mode`, in the common unit.
+pub fn Quantity.prorate(x: Quantity, part: Decimal, whole: Decimal, quantum: Quantity, mode: RoundingMode) -> Quantity fails { Undefined } {
+    if x.unit.kind != quantum.unit.kind {
+        fail .KindMismatch
+    }
+    let qv = quantum.value()
+    if !qv.is_pos() {
+        fail .OutOfDomain
+    }
+    if whole.is_zero() {
+        fail .DivisionByZero
+    }
+    let c = common_unit(x.unit, quantum.unit)?
+    let exact = x.value().mul(part.val).div(whole.val)?
+    let n = round_rat_checked(exact.div(qv)?, mode)?
+    Quantity.of_value(move c, Rat.from_bigint(move n).mul(qv))?
+}
+
+/// Sum of a list of quantities in a given unit (returns 0 in `u` for an empty list).
+pub fn sum_in(u: Unit, xs: [Quantity]) -> Quantity fails { Undefined } {
+    let acc = Quantity.zero(u.clone())
+    for x in xs {
+        acc = acc.add(x)?
+    }
+    acc
+}
+
+/// Sum of a non-empty list of quantities of the same kind.
+pub fn sum_all(first: Quantity, rest: [Quantity]) -> Quantity fails { Undefined } {
+    let acc = first.clone()
+    for x in rest {
+        acc = acc.add(x)?
+    }
+    acc
+}
+
+/// Product of a list of quantities of any kinds (returns 1 for an empty list).
+pub fn product_all(xs: [Quantity]) -> Quantity {
+    let acc = Quantity.make(Decimal.one(), Unit.one())
+    for x in xs {
+        acc = acc.mul(x)
+    }
+    acc
+}
+
+/// Sums grouped by kind, in first-seen order.
+pub fn sum_by_kind(xs: [Quantity]) -> Vec<Quantity> {
+    let totals: Vec<Quantity> = []
+    for x in xs {
+        let found = for i in 0..totals.len() {
+            if totals[i].unit.kind == x.unit.kind {
+                totals[i] = totals[i].add(x) ?? totals[i].clone()
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            totals.push(x.clone())
+        }
+    }
+    totals
+}

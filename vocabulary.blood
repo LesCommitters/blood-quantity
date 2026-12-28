@@ -1,0 +1,190 @@
+namespace quantity
+
+/// A unit's factor in a vocabulary declaration: a power of ten (3 for k) or an exact decimal ("0.3048").
+@derive(Eq, Show)
+pub enum Factor {
+    Ten(i64),
+    Times(str),
+}
+
+pub fn Factor.value(f: Factor) -> Option<Rat> {
+    match f {
+        .Ten(e) => .Some(Rat.pow10(e)),
+        .Times(d) => {
+            let dec = Decimal.parse(d)?
+            if dec.val.is_pos() {
+                .Some(dec.val)
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+/// One symbol declaration inside a dimension entry of a vocabulary.
+pub struct UnitDef {
+    pub symbol: str,
+    pub factor: Factor,
+}
+
+/// One dimension declaration in a vocabulary.
+pub struct DimDef {
+    pub key: str,
+    pub units: Vec<UnitDef>,
+}
+
+/// A vocabulary: its symbols (the jargon table) and its declared base dimensions.
+@derive(Eq)
+pub struct Vocabulary {
+    pub jargon: Vec<JargonEntry>,
+    pub bases: Vec<str>,
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.len() == 0 {
+        return false
+    }
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch < '0' || ch > '9' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn key_kind(key: str) -> Option<Kind> {
+    if valid_name(key) {
+        .Some(Kind.base(key))
+    } else {
+        Kind.parse(key)
+    }
+}
+
+/// Build a vocabulary from declarations, failing with a descriptive Error if invalid.
+pub fn Vocabulary.new(defs: [DimDef]) -> Vocabulary fails { Error } {
+    let bases: Vec<str> = []
+    for d in defs {
+        if valid_name(d.key) {
+            bases.push(d.key.clone())
+        }
+    }
+    let table: Vec<JargonEntry> = []
+    for d in defs {
+        let .Some(k) = key_kind(d.key) else {
+            fail Error.new("invalid dimension ${d.key}")
+        }
+        if valid_name(d.key) {
+            table.push(JargonEntry { symbol: d.key.clone(), unit: Unit.base(k.clone()) })
+        }
+        for u in d.units {
+            if !valid_name(u.symbol) {
+                fail Error.new("invalid symbol ${u.symbol}")
+            }
+            if is_all_digits(u.symbol) {
+                fail Error.new("symbol ${u.symbol} is a number")
+            }
+            if bases.contains(u.symbol) {
+                fail Error.new("symbol ${u.symbol} names a dimension")
+            }
+            let .Some(r) = u.factor.value() else {
+                fail Error.new("factor of ${u.symbol} is not a positive decimal")
+            }
+            table.push(JargonEntry {
+                symbol: u.symbol.clone(),
+                unit: Unit { kind: k.clone(), factor: move r },
+            })
+        }
+    }
+    if !jargon_valid(table.view_of()) {
+        fail Error.new("a symbol is declared twice")
+    }
+    Vocabulary { jargon: table, bases }
+}
+
+pub fn Vocabulary.empty() -> Vocabulary {
+    Vocabulary { jargon: [], bases: [] }
+}
+
+/// The unit of a symbol.
+pub fn Vocabulary.unit(v: Vocabulary, sym: str) -> Option<Unit> {
+    jargon_lookup(v.jargon.view_of(), sym)
+}
+
+/// The unit of a symbol, checked to have kind `k`.
+pub fn Vocabulary.unit_of(v: Vocabulary, sym: str, k: Kind) -> Option<Unit> {
+    let u = v.unit(sym)?
+    if u.kind == k {
+        .Some(u)
+    } else {
+        .None
+    }
+}
+
+/// Parse a unit expression using this vocabulary's symbols.
+pub fn Vocabulary.parse_unit(v: Vocabulary, text: str) -> Option<Unit> {
+    Unit.parse(v.jargon.view_of(), v.bases.view_of(), text)
+}
+
+pub fn Vocabulary.parse_unit_e(v: Vocabulary, text: str) -> Unit fails { Error } {
+    match v.parse_unit(text) {
+        .Some(u) => u,
+        .None => fail Error.new("Invalid Unit: $text is not a unit of the vocabulary"),
+    }
+}
+
+/// The distinct kinds the vocabulary names units of.
+pub fn Vocabulary.kinds(v: Vocabulary) -> Vec<Kind> {
+    let out: Vec<Kind> = []
+    let seen = Set.new<Kind>()
+    for e in v.jargon {
+        if seen.insert(e.unit.kind.clone()) {
+            out.push(e.unit.kind.clone())
+        }
+    }
+    out
+}
+
+/// Merge two vocabularies; fails if any symbol names two different units.
+pub fn Vocabulary.merge(a: Vocabulary, b: Vocabulary) -> Vocabulary fails { Error } {
+    let table: Vec<JargonEntry> = []
+    for e in a.jargon {
+        table.push(e.clone())
+    }
+    for e in b.jargon {
+        match jargon_lookup(table.view_of(), e.symbol) {
+            .Some(existing) => {
+                if existing != e.unit {
+                    fail Error.new("symbol ${e.symbol} names two units")
+                }
+            },
+            .None => {
+                table.push(e.clone())
+            },
+        }
+    }
+    let bases: Vec<str> = []
+    let seen = Set.new<str>()
+    for name in a.bases {
+        if seen.insert(name.clone()) {
+            bases.push(name.clone())
+        }
+    }
+    for name in b.bases {
+        if seen.insert(name.clone()) {
+            bases.push(name.clone())
+        }
+    }
+    Vocabulary { jargon: table, bases }
+}
+
+/// All symbols naming a unit, in declaration order.
+pub fn Vocabulary.symbols_of(v: Vocabulary, u: Unit) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in v.jargon {
+        if e.unit == u {
+            out.push(e.symbol.clone())
+        }
+    }
+    out
+}

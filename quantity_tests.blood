@@ -1,0 +1,107 @@
+namespace quantity
+
+priv fn eur_unit() -> Unit { Unit.base(Kind.base("EUR")) }
+priv fn e_qty(m: i64, exp: i64) -> Quantity { Quantity.make(Decimal.make_i64(m, exp), eur_unit()) }
+
+test "quantity arithmetic, equivalence, and mixed units" {
+    let m = Unit.base(Kind.base("m"))
+    let km = Unit.decimal(Kind.base("m"), 3)
+    let ft = Unit { kind: Kind.base("m"), factor: Rat.from_i64_pair(3048, 10000)? }
+    let s = Unit.base(Kind.base("s"))
+
+    let q1 = Quantity.make(Decimal.from_i64(1), km.clone())
+    let q2 = Quantity.make(Decimal.from_i64(1000), m.clone())
+    assert q1 == q2
+    assert q1.hash() == q2.hash()
+
+    // Mixed unit sum stays exact: 1 ft + 1 m = 1.3048 m
+    let sum = Quantity.make(Decimal.from_i64(1), ft.clone()).add(Quantity.make(Decimal.from_i64(1), m.clone()))?
+    assert sum.value() == Rat.from_i64_pair(13048, 10000)?
+
+    // Product and quotient
+    let dist = Quantity.make(Decimal.from_i64(100), m.clone())
+    let dur = Quantity.make(Decimal.from_i64(4), s.clone())
+    let speed = dist.divide(dur)?
+    assert speed.unit.kind.print() == "m·s^-1"
+    assert speed.value() == Rat.from_i64(25)
+    assert speed.mul(dur) == dist
+
+    // Kind mismatch fails cleanly
+    assert (try dist.add(dur)) is .Err(Undefined.KindMismatch)
+
+    // Power
+    let area = Quantity.make(Decimal.from_i64(3), m.clone()).pow(2)?
+    assert area.unit.kind.print() == "m^2"
+    assert area.value() == Rat.from_i64(9)
+
+    // Tolerances
+    assert e_qty(100, 0).equals_within(e_qty(101, 0), e_qty(2, 0))?
+    assert !(e_qty(100, 0).equals_within(e_qty(105, 0), e_qty(2, 0))?)
+    assert e_qty(100, 0).equals_within_relative(e_qty(101, 0), Decimal.make_i64(2, -2))?
+}
+
+test "rounding, division with remainder, decomposition" {
+    let cent = e_qty(1, -2)
+    assert e_qty(12345, -3).round(cent, .HalfEven)?.value() == Rat.from_i64_pair(1234, 100)?
+    assert e_qty(12355, -3).round(cent, .HalfEven)?.value() == Rat.from_i64_pair(1236, 100)?
+    assert e_qty(-15, -1).floor(e_qty(1, 0))?.value() == Rat.from_i64(-2)
+    assert e_qty(-15, -1).truncate(e_qty(1, 0))?.value() == Rat.from_i64(-1)
+
+    let (q, r) = e_qty(-7, 0).divide_and_remainder(e_qty(3, 0))?
+    assert q == BigInt.from_i64(-2)
+    assert r.value() == Rat.from_i64(-1)
+
+    // 1.75 h -> 1 h 45 min
+    let sK = Kind.base("s")
+    let hour = Unit { kind: sK.clone(), factor: Rat.from_i64(3600) }
+    let minute = Unit { kind: sK, factor: Rat.from_i64(60) }
+    let parts = Quantity.make(Decimal.make_i64(175, -2), hour.clone()).decompose([hour.clone(), minute.clone()])?
+    assert parts.len() == 2
+    assert parts[0].amount == Decimal.from_i64(1)
+    assert parts[1].amount == Decimal.from_i64(45)
+
+    // Increasing units refused
+    assert (try Quantity.make(Decimal.from_i64(1), hour.clone()).decompose([minute, hour])) is .Err(Undefined.OutOfDomain)
+}
+
+test "allocation, split, partition, proration, totals, normalize" {
+    let cent = e_qty(1, -2)
+    let shares = e_qty(100, 0).allocate([1, 1, 1], cent)?
+    assert shares.len() == 3
+    assert shares[0].value() == Rat.from_i64_pair(3334, 100)?
+    assert shares[1].value() == Rat.from_i64_pair(3333, 100)?
+    assert shares[2].value() == Rat.from_i64_pair(3333, 100)?
+
+    let neg_shares = e_qty(-100, 0).split(3, cent)?
+    assert neg_shares[0].value() == Rat.from_i64_pair(-3334, 100)?
+    assert neg_shares[1].value() == Rat.from_i64_pair(-3333, 100)?
+    assert neg_shares[2].value() == Rat.from_i64_pair(-3333, 100)?
+
+    // Tax bands
+    let bands = e_qty(30000, 0).partition([e_qty(10000, 0), e_qty(25000, 0)])?
+    assert bands.len() == 3
+    assert bands[0].value() == Rat.from_i64(10000)
+    assert bands[1].value() == Rat.from_i64(15000)
+    assert bands[2].value() == Rat.from_i64(5000)
+
+    // Prorate: 100 EUR for 10/31 days to the cent
+    let pro = e_qty(100, 0).prorate(Decimal.from_i64(10), Decimal.from_i64(31), cent, .HalfEven)?
+    assert pro.value() == Rat.from_i64_pair(3226, 100)?
+
+    // Totals
+    assert sum_in(eur_unit(), [e_qty(1, 0), e_qty(2, 0), e_qty(3, -1)])?.value() == Rat.from_i64_pair(33, 10)?
+    let m = Unit.base(Kind.base("m"))
+    let by_kind = sum_by_kind([e_qty(1, 0), Quantity.make(Decimal.from_i64(2), m.clone()), e_qty(3, 0)])
+    assert by_kind.len() == 2
+    assert by_kind[0].value() == Rat.from_i64(4)
+    assert by_kind[1].value() == Rat.from_i64(2)
+
+    // Normalize & define_unit
+    let km = Unit.decimal(Kind.base("m"), 3)
+    let norm = Quantity.make(Decimal.from_i64(1), km).normalize()
+    assert norm.unit == m
+    assert norm.amount == Decimal.from_i64(1000)
+
+    let mi = define_unit(Quantity.make(Decimal.make_i64(1609344, -3), m))?
+    assert mi.factor == Rat.from_i64_pair(1609344, 1000)?
+}

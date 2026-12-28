@@ -1,0 +1,395 @@
+namespace quantity
+
+/// A quantity: an exact decimal amount in a unit of a kind.
+/// Value = amount * unit.factor (in the kind's base unit, an exact rational).
+pub struct Quantity {
+    pub unit: Unit,
+    pub amount: Decimal,
+}
+
+/// Construct a quantity from a decimal amount and a unit.
+pub fn Quantity.make(move amount: Decimal, move unit: Unit) -> Quantity {
+    Quantity { unit, amount }
+}
+
+/// Construct a zero quantity in a unit.
+pub fn Quantity.zero(move unit: Unit) -> Quantity {
+    Quantity { unit, amount: Decimal.zero() }
+}
+
+/// Exact value in the kind's base unit: amount * unit.factor.
+pub fn Quantity.value(q: Quantity) -> Rat {
+    q.amount.val.mul(q.unit.factor)
+}
+
+/// The kind (dimension) of this quantity.
+pub fn Quantity.kind(q: Quantity) -> Kind {
+    q.unit.kind.clone()
+}
+
+/// Whether this quantity has the given kind.
+pub fn Quantity.has_kind(q: Quantity, k: Kind) -> bool {
+    q.unit.kind == k
+}
+
+/// Construct a quantity of an exact value in a unit (fails with NonTerminating if value / factor is not decimal).
+pub fn Quantity.of_value(move unit: Unit, v: Rat) -> Quantity fails { Undefined } {
+    let amt_rat = v.div(unit.factor)?
+    let amt = Decimal.from_rat(move amt_rat)?
+    Quantity { unit, amount: amt }
+}
+
+/// Value equality across units (1 km == 1000 m), requiring the same kind.
+pub fn Quantity.equiv(x: Quantity, y: Quantity) -> bool {
+    x.unit.kind == y.unit.kind && x.value() == y.value()
+}
+
+impl std.Eq for Quantity {
+    pub fn eq(a: Quantity, b: Quantity) -> bool {
+        a.equiv(b)
+    }
+}
+
+/// Total order: first by kind, then by value.
+impl std.Ord for Quantity {
+    pub fn cmp(a: Quantity, b: Quantity) -> Ordering {
+        match a.unit.kind.cmp(b.unit.kind) {
+            .Equal => a.value().cmp(b.value()),
+            other => other,
+        }
+    }
+    pub fn unordered(v: Quantity) -> bool {
+        let _ = v
+        false
+    }
+}
+
+/// Hash agreeing with value equality (by kind and base value).
+impl std.Hash for Quantity {
+    pub fn hash(q: Quantity) -> u64 {
+        std.hash.wymix(q.unit.kind.hash(), q.value().hash())
+    }
+}
+
+/// Display as "<amount> <unit>" (or plain amount for dimensionless unit 1).
+pub fn Quantity.format(q: Quantity) -> str {
+    if q.unit == Unit.one() {
+        q.amount.to_str()
+    } else {
+        "${q.amount.to_str()} ${q.unit.print()}"
+    }
+}
+
+impl std.Show for Quantity {
+    pub fn show(q: Quantity, mut s: str) {
+        s.push(q.format())
+    }
+}
+
+/// Same-kind comparison; fails with KindMismatch if kinds differ.
+pub fn Quantity.compare_same(x: Quantity, y: Quantity) -> Ordering fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    x.value().cmp(y.value())
+}
+
+pub fn Quantity.min(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    if x.value() <= y.value() { x.clone() } else { y.clone() }
+}
+
+pub fn Quantity.max(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    if y.value() <= x.value() { x.clone() } else { y.clone() }
+}
+
+pub fn Quantity.clamp(x: Quantity, lo: Quantity, hi: Quantity) -> Quantity fails { Undefined } {
+    if x.unit.kind != lo.unit.kind || x.unit.kind != hi.unit.kind {
+        fail .KindMismatch
+    }
+    if x.value() < lo.value() {
+        if hi.value() < lo.value() { hi.clone() } else { lo.clone() }
+    } else {
+        if hi.value() < x.value() { hi.clone() } else { x.clone() }
+    }
+}
+
+pub fn Quantity.between(x: Quantity, lo: Quantity, hi: Quantity) -> bool fails { Undefined } {
+    if x.unit.kind != lo.unit.kind || x.unit.kind != hi.unit.kind {
+        fail .KindMismatch
+    }
+    lo.value() <= x.value() && x.value() <= hi.value()
+}
+
+/// Exact conversion to another unit of the same kind.
+/// Fails with KindMismatch if kinds differ, or NonTerminating if the converted amount is not decimal.
+pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
+    if q.unit.kind != u.kind {
+        fail .KindMismatch
+    }
+    Quantity.of_value(u.clone(), q.value())?
+}
+
+/// Convert into another unit of the same kind, rounding the amount to `scale` decimals by `mode`.
+pub fn Quantity.convert_rounded(q: Quantity, u: Unit, scale: u64, mode: RoundingMode) -> Quantity fails { Undefined } {
+    if q.unit.kind != u.kind {
+        fail .KindMismatch
+    }
+    let ratio = q.value().div(u.factor)?
+    let scaled = ratio.mul(Rat.pow10(scale.to_i64()))
+    let rounded = round_rat_checked(scaled, mode)?
+    Quantity.make(Decimal.make(move rounded, -(scale.to_i64())), u.clone())
+}
+
+/// Common unit of two units of the same kind:
+/// - first if second converts into it exactly,
+/// - else second if first converts into it exactly,
+/// - else a unit whose factor is gcd_factor(x.factor, y.factor).
+pub fn common_unit(x: Unit, y: Unit) -> Unit fails { Undefined } {
+    if x.kind != y.kind {
+        fail .KindMismatch
+    }
+    let y_over_x = y.factor.div(x.factor)?
+    if is_decimal(y_over_x) {
+        return x.clone()
+    }
+    let x_over_y = x.factor.div(y.factor)?
+    if is_decimal(x_over_y) {
+        return y.clone()
+    }
+    Unit { kind: x.kind.clone(), factor: gcd_factor(x.factor, y.factor) }
+}
+
+/// Exact sum in the common unit.
+pub fn Quantity.add(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    let c = common_unit(x.unit, y.unit)?
+    Quantity.of_value(move c, x.value().add(y.value()))?
+}
+
+/// Exact negation.
+pub fn Quantity.neg(x: Quantity) -> Quantity {
+    Quantity { unit: x.unit.clone(), amount: x.amount.neg() }
+}
+
+/// Exact difference in the common unit.
+pub fn Quantity.sub(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    let c = common_unit(x.unit, y.unit)?
+    Quantity.of_value(move c, x.value().sub(y.value()))?
+}
+
+pub fn Quantity.abs(x: Quantity) -> Quantity {
+    if x.amount.is_neg() { x.neg() } else { x.clone() }
+}
+
+pub fn Quantity.sign(x: Quantity) -> i64 {
+    if x.amount.is_neg() { -1 } else if x.amount.is_zero() { 0 } else { 1 }
+}
+
+pub fn Quantity.is_zero(x: Quantity) -> bool {
+    x.amount.is_zero()
+}
+
+pub fn Quantity.is_positive(x: Quantity) -> bool {
+    x.amount.is_pos()
+}
+
+pub fn Quantity.is_negative(x: Quantity) -> bool {
+    x.amount.is_neg()
+}
+
+/// Exact product: kinds multiply, units multiply.
+pub fn Quantity.mul(x: Quantity, y: Quantity) -> Quantity {
+    Quantity { unit: x.unit.mul(y.unit), amount: x.amount.mul(y.amount) }
+}
+
+/// Construct the exact canonical Quantity for any (kind, rational value):
+/// in base unit when decimal, else in unit `1/q` where `q` is the part of `v.den` coprime to 10.
+pub fn Quantity.normal_of(move kind: Kind, v: Rat) -> Quantity {
+    let (_, _, q) = strip25(v.den)
+    let factor = Rat { num: BigInt.one(), den: q.clone() }
+    let amt_rat = v.mul(Rat.from_bigint(move q))
+    Quantity {
+        unit: Unit { kind, factor },
+        amount: Decimal { val: amt_rat },
+    }
+}
+
+/// Exact quotient: kinds divide; preserves operand unit division when decimal,
+/// else base unit when decimal, else exact normal unit (never loses exactness under decimal-amounts).
+pub fn Quantity.divide(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    if y.amount.is_zero() {
+        fail .DivisionByZero
+    }
+    let u_div = x.unit.div(y.unit)
+    match try x.amount.div(y.amount) {
+        .Ok(d) => Quantity { unit: u_div, amount: d },
+        .Err(_) => {
+            let q_val = x.value().div(y.value())?
+            Quantity.normal_of(u_div.kind, q_val)
+        },
+    }
+}
+
+/// Quotient rounded to `scale` decimals of the quotient's unit.
+pub fn Quantity.divide_rounded(x: Quantity, y: Quantity, scale: u64, mode: RoundingMode) -> Quantity fails { Undefined } {
+    if y.amount.is_zero() {
+        fail .DivisionByZero
+    }
+    let ratio = x.amount.val.div(y.amount.val)?
+    let scaled = ratio.mul(Rat.pow10(scale.to_i64()))
+    let rounded = round_rat_checked(scaled, mode)?
+    Quantity {
+        unit: x.unit.div(y.unit),
+        amount: Decimal.make(move rounded, -(scale.to_i64())),
+    }
+}
+
+/// Integer power: kinds and units raised; negative power of zero is DivisionByZero,
+/// preserves unit power when decimal, else exact normal unit (never loses exactness under decimal-amounts).
+pub fn Quantity.pow(x: Quantity, n: i64) -> Quantity fails { Undefined } {
+    if n >= 0 {
+        return Quantity {
+            unit: x.unit.pow(n),
+            amount: x.amount.npow(n.to_u64()),
+        }
+    }
+    if x.amount.is_zero() {
+        fail .DivisionByZero
+    }
+    let u_pow = x.unit.pow(n)
+    let p = x.amount.val.pow(-n)?
+    let inv = p.inv()?
+    match try Decimal.from_rat(move inv) {
+        .Ok(amt) => Quantity { unit: u_pow, amount: amt },
+        .Err(_) => {
+            let v_pow = x.value().pow(n)?
+            Quantity.normal_of(u_pow.kind, v_pow)
+        },
+    }
+}
+
+/// Scale by an i64 factor.
+pub fn Quantity.times_i64(x: Quantity, n: i64) -> Quantity {
+    Quantity { unit: x.unit.clone(), amount: x.amount.mul(Decimal.from_i64(n)) }
+}
+
+/// Scale by a BigInt factor.
+pub fn Quantity.times_bigint(x: Quantity, n: BigInt) -> Quantity {
+    Quantity { unit: x.unit.clone(), amount: x.amount.mul(Decimal.from_bigint(n.clone())) }
+}
+
+/// Scale by a Decimal factor.
+pub fn Quantity.times_decimal(x: Quantity, d: Decimal) -> Quantity {
+    Quantity { unit: x.unit.clone(), amount: x.amount.mul(d) }
+}
+
+/// Scale by a finite f64 factor (converted to its shortest decimal).
+pub fn Quantity.times_f64(x: Quantity, f: f64) -> Quantity fails { Undefined } {
+    let d = decimal_of_f64(f)?
+    x.times_decimal(d)
+}
+
+/// Dimensionless exact ratio of two quantities of the same kind.
+pub fn Quantity.ratio(x: Quantity, y: Quantity) -> Decimal fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    if y.value().is_zero() {
+        fail .DivisionByZero
+    }
+    let r = x.value().div(y.value())?
+    Decimal.from_rat(move r)?
+}
+
+/// Dimensionless ratio rounded to `scale` decimals.
+pub fn Quantity.ratio_rounded(x: Quantity, y: Quantity, scale: u64, mode: RoundingMode) -> Decimal fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    if y.value().is_zero() {
+        fail .DivisionByZero
+    }
+    let r = x.value().div(y.value())?
+    let scaled = r.mul(Rat.pow10(scale.to_i64()))
+    let rounded = round_rat_checked(scaled, mode)?
+    Decimal.make(move rounded, -(scale.to_i64()))
+}
+
+/// Equal within an absolute tolerance: |x - y| <= |tolerance|.
+pub fn Quantity.equals_within(x: Quantity, y: Quantity, tolerance: Quantity) -> bool fails { Undefined } {
+    if x.unit.kind != y.unit.kind || x.unit.kind != tolerance.unit.kind {
+        fail .KindMismatch
+    }
+    x.value().sub(y.value()).abs() <= tolerance.value().abs()
+}
+
+/// Knuth's relative equality relation (quantity-spec D51).
+@derive(Copy, Eq, Hash, Show)
+pub enum RelativeRelation {
+    /// |x - y| <= max(|x|, |y|) * |rate|
+    Approximately,
+    /// |x - y| <= min(|x|, |y|) * |rate|
+    Essentially,
+}
+
+/// Equal within a relative rate using Knuth's approximately / essentially relation.
+pub fn Quantity.equals_within_relative_with(
+    x: Quantity,
+    y: Quantity,
+    rate: Decimal,
+    relation: RelativeRelation,
+) -> bool fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    let ax = x.value().abs()
+    let ay = y.value().abs()
+    let ref_mag = match relation {
+        .Approximately => if ax >= ay { ax } else { ay },
+        .Essentially => if ax <= ay { ax } else { ay },
+    }
+    x.value().sub(y.value()).abs() <= ref_mag.mul(rate.val.abs())
+}
+
+/// Equal within a relative rate: 2 * |x - y| <= (|x| + |y|) * |rate|.
+pub fn Quantity.equals_within_relative(x: Quantity, y: Quantity, rate: Decimal) -> bool fails { Undefined } {
+    if x.unit.kind != y.unit.kind {
+        fail .KindMismatch
+    }
+    let lhs = Rat.from_i64(2).mul(x.value().sub(y.value()).abs())
+    let rhs = x.value().abs().add(y.value().abs()).mul(rate.val.abs())
+    lhs <= rhs
+}
+
+/// Define a unit from a positive quantity (e.g. 1 mi = 1609.344 m).
+pub fn define_unit(q: Quantity) -> Unit fails { Undefined } {
+    let v = q.value()
+    if !v.is_pos() {
+        fail .OutOfDomain
+    }
+    Unit { kind: q.unit.kind.clone(), factor: v }
+}
+
+/// Whether `x` is an exact integer multiple of positive `quantum` (quantity-spec F075).
+pub fn Quantity.is_multiple_of(x: Quantity, quantum: Quantity) -> bool fails { Undefined } {
+    if x.unit.kind != quantum.unit.kind {
+        fail .KindMismatch
+    }
+    let qv = quantum.value()
+    if !qv.is_pos() {
+        fail .OutOfDomain
+    }
+    let ratio = x.value().div(qv)?
+    ratio.den.is_one()
+}
+
+/// Canonical normal form: one Quantity per (kind, value).
+/// Amount is in the base unit when decimal, else in unit 1/q where q is the part of den coprime to 10.
+pub fn Quantity.normalize(x: Quantity) -> Quantity {
+    Quantity.normal_of(x.unit.kind.clone(), x.value())
+}

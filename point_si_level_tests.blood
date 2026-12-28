@@ -1,0 +1,84 @@
+namespace quantity
+
+test "points on temperature scales and SI durations" {
+    let c0 = Point.make(Decimal.zero(), si.celsius())
+    let c100 = Point.make(Decimal.from_i64(100), si.celsius())
+    assert c0.absolute().value() == Rat.from_i64_pair(27315, 100)?
+    assert c100.convert(si.kelvin())?.amount()? == Decimal.make_i64(37315, -2)
+
+    // 0 °C == 32 °F, 100 °C == 212 °F
+    let f32 = c0.convert(si.fahrenheit())?
+    assert f32.amount()? == Decimal.from_i64(32)
+    let f212 = c100.convert(si.fahrenheit())?
+    assert f212.amount()? == Decimal.from_i64(212)
+
+    // Difference across scales: 212 °F - 0 °C = 100 K
+    let diff = f212.difference(c0)?
+    assert diff.value() == Rat.from_i64(100)
+
+    // Translation
+    let warm = c0.translate(Quantity.make(Decimal.from_i64(25), si.kelvin_unit()))?
+    assert warm.amount()? == Decimal.from_i64(25)
+    assert warm.format() == "25 °C"
+
+    // SI durations
+    let dur = si.from_nanos(1500000000)
+    assert dur.value() == Rat.from_i64_pair(3, 2)?
+    assert si.to_nanos(dur)? == 1500000000
+}
+
+test "logarithmic levels: dBm, dB SPL, octaves, pH" {
+    let power = Kind.parse("kg·m^2·s^-3") ?? Kind.one()
+    let pressure = Kind.parse("kg·m^-1·s^-2") ?? Kind.one()
+    let freq = Kind.parse("s^-1") ?? Kind.one()
+    let conc = Kind.parse("m^-3·mol") ?? Kind.one()
+
+    let w_u = Unit.base(power.clone())
+    let mw_u = Unit.decimal(power, -3)
+    let pa_u = Unit.base(pressure.clone())
+    let upa_u = Unit.decimal(pressure, -6)
+    let hz_u = Unit.base(freq)
+    let mol_l_u = Unit.decimal(conc, 3)
+
+    let dbm = LogScale.make(Quantity.make(Decimal.from_i64(1), mw_u.clone()), 10, 10, 1, false, "dBm")?
+    let dbspl = LogScale.make(Quantity.make(Decimal.from_i64(20), upa_u), 10, 10, 2, false, "dB SPL")?
+    let oct = LogScale.make(Quantity.make(Decimal.from_i64(440), hz_u.clone()), 2, 1, 1, false, "oct")?
+    let ph = LogScale.make(Quantity.make(Decimal.from_i64(1), mol_l_u.clone()), 10, 1, 1, true, "pH")?
+
+    // Exact levels
+    assert dbm.level(Quantity.make(Decimal.from_i64(1), w_u.clone()))? == .Finite(Decimal.from_i64(30))
+    assert dbm.level(Quantity.make(Decimal.make_i64(1, -4), w_u.clone()))? == .Finite(Decimal.from_i64(-10))
+    assert dbspl.level(Quantity.make(Decimal.from_i64(2), pa_u))? == .Finite(Decimal.from_i64(100))
+    assert oct.level(Quantity.make(Decimal.from_i64(880), hz_u.clone()))? == .Finite(Decimal.from_i64(1))
+    assert oct.level(Quantity.make(Decimal.from_i64(110), hz_u.clone()))? == .Finite(Decimal.from_i64(-2))
+    assert ph.level(Quantity.make(Decimal.make_i64(1, -7), mol_l_u.clone()))? == .Finite(Decimal.from_i64(7))
+
+    // Silence, negative, irrational
+    assert dbm.level(Quantity.make(Decimal.zero(), w_u.clone()))? == .Nothing
+    assert (try dbm.level(Quantity.make(Decimal.from_i64(-1), w_u.clone()))) is .Err(Undefined.OutOfDomain)
+    assert (try dbm.level(Quantity.make(Decimal.from_i64(2), mw_u.clone()))) is .Err(Undefined.NonTerminating)
+
+    // Certified rounded levels
+    assert dbm.level_nearest(Quantity.make(Decimal.from_i64(2), mw_u.clone()), 2)? == .Finite(Decimal.make_i64(301, -2))
+    assert dbm.level_floor(Quantity.make(Decimal.from_i64(2), mw_u.clone()), 3)? == .Finite(Decimal.make_i64(301, -2))
+    assert oct.level_nearest(Quantity.make(Decimal.from_i64(660), hz_u.clone()), 3)? == .Finite(Decimal.make_i64(585, -3))
+    assert oct.level_floor(Quantity.make(Decimal.from_i64(660), hz_u.clone()), 2)? == .Finite(Decimal.make_i64(58, -2))
+    assert ph.level_nearest(Quantity.make(Decimal.make_i64(2, -7), mol_l_u), 2)? == .Finite(Decimal.make_i64(67, -1))
+    assert dbm.level_nearest(Quantity.make(Decimal.make_i64(5, -1), mw_u.clone()), 1)? == .Finite(Decimal.from_i64(-3))
+
+    // Incoherent sum of powers
+    let p1 = Quantity.make(Decimal.from_i64(1), mw_u.clone())
+    assert dbm.sum_powers([p1.clone(), p1.clone()], 2)? == .Finite(Decimal.make_i64(301, -2))
+    assert dbm.sum_powers([p1.clone(), p1.clone(), Quantity.make(Decimal.from_i64(8), mw_u)], 1)? == .Finite(Decimal.from_i64(10))
+
+    // Back to quantities
+    assert dbm.to_quantity(.Finite(Decimal.from_i64(30)))?.value() == Rat.from_i64(1)
+    assert dbm.to_quantity(.Finite(Decimal.from_i64(-20)))?.value() == Rat.from_i64_pair(1, 100000)?
+    assert oct.to_quantity(.Finite(Decimal.from_i64(-3)))?.value() == Rat.from_i64(55)
+
+    // Gains
+    let l30 = Level.Finite(Decimal.from_i64(30))
+    let l50 = Level.Finite(Decimal.from_i64(50))
+    assert l30.add(Decimal.make_i64(-35, -1)) == .Finite(Decimal.make_i64(265, -1))
+    assert l30.gain_to(l50)? == Decimal.from_i64(20)
+}

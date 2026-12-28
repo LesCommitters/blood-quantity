@@ -1,0 +1,252 @@
+namespace quantity
+
+/// Exact reduced rational number: num / den with den > 0 and gcd(|num|, den) == 1.
+pub struct Rat {
+    pub num: BigInt,
+    pub den: BigInt,
+}
+
+pub fn Rat.new(move num: BigInt, move den: BigInt) -> Rat fails { Undefined } {
+    if den.is_zero() {
+        fail .DivisionByZero
+    }
+    if num.is_zero() {
+        return Rat { num: BigInt.zero(), den: BigInt.one() }
+    }
+    let n = if den.is_neg() { num.neg() } else { move num }
+    let d = if den.is_neg() { den.neg() } else { move den }
+    let g = n.gcd(d)
+    if g.is_one() {
+        Rat { num: n, den: d }
+    } else {
+        let rn = n.div(g)?
+        let rd = d.div(g)?
+        Rat { num: rn, den: rd }
+    }
+}
+
+pub fn Rat.zero() -> Rat {
+    Rat { num: BigInt.zero(), den: BigInt.one() }
+}
+
+pub fn Rat.one() -> Rat {
+    Rat { num: BigInt.one(), den: BigInt.one() }
+}
+
+pub fn Rat.from_bigint(move n: BigInt) -> Rat {
+    Rat { num: n, den: BigInt.one() }
+}
+
+pub fn Rat.from_i64(n: i64) -> Rat {
+    Rat { num: BigInt.from_i64(n), den: BigInt.one() }
+}
+
+pub fn Rat.from_i64_pair(n: i64, d: i64) -> Rat fails { Undefined } {
+    Rat.new(BigInt.from_i64(n), BigInt.from_i64(d))?
+}
+
+pub fn Rat.is_zero(r: Rat) -> bool {
+    r.num.is_zero()
+}
+
+pub fn Rat.is_pos(r: Rat) -> bool {
+    r.num.is_pos()
+}
+
+pub fn Rat.is_neg(r: Rat) -> bool {
+    r.num.is_neg()
+}
+
+pub fn Rat.neg(r: Rat) -> Rat {
+    Rat { num: r.num.neg(), den: r.den.clone() }
+}
+
+pub fn Rat.abs(r: Rat) -> Rat {
+    Rat { num: r.num.abs(), den: r.den.clone() }
+}
+
+pub fn Rat.inv(r: Rat) -> Rat fails { Undefined } {
+    if r.num.is_zero() {
+        fail .DivisionByZero
+    }
+    if r.num.is_neg() {
+        Rat { num: r.den.neg(), den: r.num.neg() }
+    } else {
+        Rat { num: r.den.clone(), den: r.num.clone() }
+    }
+}
+
+pub fn Rat.add(a: Rat, b: Rat) -> Rat {
+    let n = a.num.mul(b.den).add(b.num.mul(a.den))
+    let d = a.den.mul(b.den)
+    Rat.new(move n, move d) ?? Rat.zero()
+}
+
+pub fn Rat.sub(a: Rat, b: Rat) -> Rat {
+    a.add(b.neg())
+}
+
+pub fn Rat.mul(a: Rat, b: Rat) -> Rat {
+    let n = a.num.mul(b.num)
+    let d = a.den.mul(b.den)
+    Rat.new(move n, move d) ?? Rat.zero()
+}
+
+pub fn Rat.div(a: Rat, b: Rat) -> Rat fails { Undefined } {
+    if b.is_zero() {
+        fail .DivisionByZero
+    }
+    let n = a.num.mul(b.den)
+    let d = a.den.mul(b.num)
+    Rat.new(move n, move d)?
+}
+
+pub fn Rat.pow(r: Rat, exp: i64) -> Rat fails { Undefined } {
+    if exp == 0 {
+        return Rat.one()
+    }
+    if exp > 0 {
+        let e = exp.to_u64()
+        return Rat { num: r.num.pow(e), den: r.den.pow(e) }
+    }
+    if r.is_zero() {
+        fail .DivisionByZero
+    }
+    let e = (-exp).to_u64()
+    let inv = r.inv()?
+    Rat { num: inv.num.pow(e), den: inv.den.pow(e) }
+}
+
+pub fn Rat.pow10(exp: i64) -> Rat {
+    if exp >= 0 {
+        Rat { num: BigInt.pow10(exp.to_u64()), den: BigInt.one() }
+    } else {
+        Rat { num: BigInt.one(), den: BigInt.pow10((-exp).to_u64()) }
+    }
+}
+
+pub fn Rat.floor(r: Rat) -> BigInt {
+    r.num.div_floor_pos(r.den) ?? BigInt.zero()
+}
+
+pub fn Rat.ceil(r: Rat) -> BigInt {
+    r.neg().floor().neg()
+}
+
+impl std.Eq for Rat {
+    pub fn eq(a: Rat, b: Rat) -> bool {
+        a.num == b.num && a.den == b.den
+    }
+}
+
+impl std.Ord for Rat {
+    pub fn cmp(a: Rat, b: Rat) -> Ordering {
+        let lhs = a.num.mul(b.den)
+        let rhs = b.num.mul(a.den)
+        lhs.cmp(rhs)
+    }
+    pub fn unordered(v: Rat) -> bool {
+        let _ = v
+        false
+    }
+}
+
+impl std.Hash for Rat {
+    pub fn hash(r: Rat) -> u64 {
+        std.hash.wymix(r.num.hash(), r.den.hash())
+    }
+}
+
+impl std.Show for Rat {
+    pub fn show(r: Rat, mut s: str) {
+        if r.den.is_one() {
+            s.push(r.num.to_str())
+        } else {
+            s.push("${r.num.to_str()}/${r.den.to_str()}")
+        }
+    }
+}
+
+/// Strip factors of p (p > 1) from positive BigInt d: returns (count, remainder).
+pub fn strip_factor(p: u64, d: BigInt) -> (u64, BigInt) {
+    let count: u64 = 0
+    let cur = d.clone()
+    while !cur.is_zero() && cur.abs_rem_u64(p) == 0 {
+        cur = cur.div_u64(p)
+        count = count + 1
+    }
+    (count, cur)
+}
+
+/// Strip factors of 2 and 5 from d: returns (twos, fives, rest).
+pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
+    let (twos, r1) = strip_factor(2, d)
+    let (fives, rest) = strip_factor(5, r1)
+    (twos, fives, rest)
+}
+
+/// Decimal form of a rational when it has one: (digits, scale) where r = digits / 10^scale.
+pub fn decimal_form(r: Rat) -> Option<(BigInt, u64)> {
+    let (twos, fives, rest) = strip25(r.den)
+    if rest.is_one() {
+        let k = if twos > fives { twos } else { fives }
+        let factor = BigInt.from_u64(2).pow(k - twos).mul(BigInt.from_u64(5).pow(k - fives))
+        .Some((r.num.mul(factor), k))
+    } else {
+        .None
+    }
+}
+
+pub fn is_decimal(r: Rat) -> bool {
+    decimal_form(r).is_some()
+}
+
+/// A rational rounded to an integer by a RoundingMode (fails with Inexact for Unnecessary on non-integers).
+pub fn round_rat_checked(x: Rat, mode: RoundingMode) -> BigInt fails { Undefined } {
+    if mode == .Unnecessary {
+        if !x.den.is_one() {
+            fail .Inexact
+        }
+        return x.num.clone()
+    }
+    round_rat(x, mode)
+}
+
+/// A rational rounded to an integer by a RoundingMode.
+pub fn round_rat(x: Rat, mode: RoundingMode) -> BigInt {
+    match mode {
+        .Floor => x.floor(),
+        .Ceil => x.ceil(),
+        .ToZero => if !x.is_neg() { x.floor() } else { x.ceil() },
+        .FromZero => if !x.is_neg() { x.ceil() } else { x.floor() },
+        .Unnecessary => x.floor(),
+        _ => {
+            let f = x.floor()
+            let d = x.sub(Rat.from_bigint(f.clone()))
+            let half = Rat { num: BigInt.one(), den: BigInt.from_u64(2) }
+            match d.cmp(half) {
+                .Less => f,
+                .Greater => f.add(BigInt.one()),
+                .Equal => {
+                    match mode {
+                        .HalfCeil => f.add(BigInt.one()),
+                        .HalfFloor => f,
+                        .HalfToZero => if !x.is_neg() { f } else { f.add(BigInt.one()) },
+                        .HalfFromZero => if !x.is_neg() { f.add(BigInt.one()) } else { f },
+                        .HalfEven => if f.is_even() { f } else { f.add(BigInt.one()) },
+                        _ => if f.is_even() { f.add(BigInt.one()) } else { f },
+                    }
+                },
+            }
+        },
+    }
+}
+
+/// Positive rational gcd of two positive factors: divides both a whole number of times.
+pub fn gcd_factor(x: Rat, y: Rat) -> Rat {
+    let a = x.num.abs().mul(y.den)
+    let b = y.num.abs().mul(x.den)
+    let g = a.gcd(b)
+    let den = x.den.mul(y.den)
+    Rat.new(move g, move den) ?? Rat.one()
+}

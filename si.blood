@@ -1,0 +1,201 @@
+namespace quantity.si
+
+priv fn udef(sym: str, factor: quantity.Factor) -> quantity.UnitDef {
+    quantity.UnitDef { symbol: sym.clone(), factor: factor.clone() }
+}
+
+priv fn ddef(key: str, move units: Vec<quantity.UnitDef>) -> quantity.DimDef {
+    quantity.DimDef { key: key.clone(), units }
+}
+
+/// The International System of Units (SI) vocabulary:
+/// 7 base dimensions, common prefixes, coherent derived units, and exact non-SI units.
+pub fn vocabulary() -> quantity.Vocabulary {
+    let defs: Vec<quantity.DimDef> = [
+        ddef("m", [
+            udef("km", .Ten(3)),
+            udef("dm", .Ten(-1)),
+            udef("cm", .Ten(-2)),
+            udef("mm", .Ten(-3)),
+            udef("µm", .Ten(-6)),
+            udef("nm", .Ten(-9)),
+            udef("in", .Times("0.0254")),
+            udef("ft", .Times("0.3048")),
+            udef("yd", .Times("0.9144")),
+            udef("mi", .Times("1609.344")),
+            udef("nmi", .Times("1852")),
+            udef("au", .Times("149597870700")),
+        ]),
+        ddef("kg", [
+            udef("g", .Ten(-3)),
+            udef("mg", .Ten(-6)),
+            udef("µg", .Ten(-9)),
+            udef("t", .Ten(3)),
+            udef("lb", .Times("0.45359237")),
+            udef("oz", .Times("0.028349523125")),
+        ]),
+        ddef("s", [
+            udef("ms", .Ten(-3)),
+            udef("µs", .Ten(-6)),
+            udef("ns", .Ten(-9)),
+            udef("min", .Times("60")),
+            udef("h", .Times("3600")),
+            udef("d", .Times("86400")),
+        ]),
+        ddef("A", [udef("mA", .Ten(-3)), udef("kA", .Ten(3))]),
+        ddef("K", [udef("mK", .Ten(-3))]),
+        ddef("mol", [udef("mmol", .Ten(-3)), udef("µmol", .Ten(-6))]),
+        ddef("cd", [udef("lm", .Ten(0))]),
+        ddef("1", [udef("%", .Ten(-2)), udef("‰", .Ten(-3)), udef("ppm", .Ten(-6))]),
+        ddef("m^2", [udef("ha", .Ten(4))]),
+        ddef("m^3", [udef("L", .Ten(-3)), udef("l", .Ten(-3)), udef("mL", .Ten(-6))]),
+        ddef("s^-1", [
+            udef("Hz", .Ten(0)),
+            udef("kHz", .Ten(3)),
+            udef("MHz", .Ten(6)),
+            udef("GHz", .Ten(9)),
+            udef("Bq", .Ten(0)),
+        ]),
+        ddef("cd·m^-2", [udef("lx", .Ten(0))]),
+        ddef("m^2·s^-2", [udef("Gy", .Ten(0)), udef("Sv", .Ten(0))]),
+        ddef("mol·s^-1", [udef("kat", .Ten(0))]),
+        ddef("A^-1·kg·s^-2", [udef("T", .Ten(0))]),
+        ddef("A^-1·kg·m^2·s^-2", [udef("Wb", .Ten(0))]),
+        ddef("A^-2·kg·m^2·s^-2", [udef("H", .Ten(0))]),
+        ddef("A^2·kg^-1·m^-2·s^4", [
+            udef("F", .Ten(0)),
+            udef("µF", .Ten(-6)),
+            udef("nF", .Ten(-9)),
+            udef("pF", .Ten(-12)),
+        ]),
+        ddef("A^2·kg^-1·m^-2·s^3", [udef("S", .Ten(0))]),
+        ddef("kg·m·s^-2", [udef("N", .Ten(0)), udef("kN", .Ten(3))]),
+        ddef("kg·m^-1·s^-2", [
+            udef("Pa", .Ten(0)),
+            udef("hPa", .Ten(2)),
+            udef("kPa", .Ten(3)),
+            udef("MPa", .Ten(6)),
+            udef("bar", .Ten(5)),
+        ]),
+        ddef("kg·m^2·s^-2", [
+            udef("J", .Ten(0)),
+            udef("kJ", .Ten(3)),
+            udef("MJ", .Ten(6)),
+            udef("Wh", .Times("3600")),
+            udef("kWh", .Times("3600000")),
+        ]),
+        ddef("kg·m^2·s^-3", [udef("W", .Ten(0)), udef("kW", .Ten(3)), udef("MW", .Ten(6))]),
+        ddef("A·s", [udef("C", .Ten(0))]),
+        ddef("A^-1·kg·m^2·s^-3", [udef("V", .Ten(0)), udef("mV", .Ten(-3)), udef("kV", .Ten(3))]),
+        ddef("A^-2·kg·m^2·s^-3", [udef("Ω", .Ten(0)), udef("kΩ", .Ten(3))]),
+        ddef("m·s^-2", [udef("Gal", .Ten(-2))]),
+    ]
+    quantity.Vocabulary.new(defs.view_of()) ?? quantity.Vocabulary.empty()
+}
+
+/// Currencies vocabulary from quantity-spec (ISO 4217 base dimensions).
+pub fn currencies_vocabulary() -> quantity.Vocabulary {
+    let defs: Vec<quantity.DimDef> = [
+        ddef("EUR", [udef("€", .Ten(0)), udef("k€", .Ten(3))]),
+        ddef("USD", [udef("$", .Ten(0))]),
+        ddef("JPY", []),
+        ddef("BHD", []),
+        ddef("KWD", []),
+        ddef("CLF", []),
+    ]
+    quantity.Vocabulary.new(defs.view_of()) ?? quantity.Vocabulary.empty()
+}
+
+/// 2019 SI defining constants (exact rational decimals per BIPM/CODATA) and eV.
+pub fn constants_vocabulary() -> quantity.Vocabulary {
+    let defs: Vec<quantity.DimDef> = [
+        ddef("kg·m^2·s^-1", [udef("[h]", .Times("0.000000000000000000000000000000000662607015"))]),
+        ddef("A·s", [udef("[e]", .Times("0.0000000000000000001602176634"))]),
+        ddef("K^-1·kg·m^2·s^-2", [udef("[k]", .Times("0.00000000000000000000001380649"))]),
+        ddef("mol^-1", [udef("[N_A]", .Times("602214076000000000000000"))]),
+        ddef("m·s^-1", [udef("[c]", .Times("299792458"))]),
+        ddef("s^-1", [udef("[Δν_Cs]", .Times("9192631770"))]),
+        ddef("cd·kg^-1·m^-2·s^3", [udef("[K_cd]", .Times("683"))]),
+        ddef("kg·m^2·s^-2", [udef("eV", .Times("0.0000000000000000001602176634"))]),
+    ]
+    quantity.Vocabulary.new(defs.view_of()) ?? quantity.Vocabulary.empty()
+}
+
+/// Combined SI + currencies + SI defining constants vocabulary for quantity-spec conformance.
+pub fn spec_vocabulary() -> quantity.Vocabulary {
+    let v1 = vocabulary().merge(currencies_vocabulary()) ?? vocabulary()
+    v1.merge(constants_vocabulary()) ?? v1
+}
+
+pub fn length() -> quantity.Kind { quantity.Kind.base("m") }
+pub fn mass() -> quantity.Kind { quantity.Kind.base("kg") }
+pub fn time() -> quantity.Kind { quantity.Kind.base("s") }
+pub fn temperature() -> quantity.Kind { quantity.Kind.base("K") }
+
+pub fn m() -> quantity.Unit { quantity.Unit.base(length()) }
+pub fn kg() -> quantity.Unit { quantity.Unit.base(mass()) }
+pub fn s() -> quantity.Unit { quantity.Unit.base(time()) }
+pub fn kelvin_unit() -> quantity.Unit { quantity.Unit.base(temperature()) }
+pub fn nanosecond() -> quantity.Unit { quantity.Unit.decimal(time(), -9) }
+
+/// The Kelvin scale: absolute temperature.
+pub fn kelvin() -> quantity.Scale {
+    let u = kelvin_unit()
+    quantity.Scale { unit: u.clone(), origin: quantity.Quantity.make(quantity.Decimal.zero(), move u), symbol: "K" }
+}
+
+/// The Celsius scale: kelvins from 273.15 K.
+pub fn celsius() -> quantity.Scale {
+    let u = kelvin_unit()
+    quantity.Scale {
+        unit: u.clone(),
+        origin: quantity.Quantity.make(quantity.Decimal.make_i64(27315, -2), move u),
+        symbol: "°C",
+    }
+}
+
+/// The degree Fahrenheit: 5/9 K.
+pub fn degree_fahrenheit() -> quantity.Unit {
+    let f = quantity.Rat.from_i64_pair(5, 9) ?? quantity.Rat.one()
+    quantity.Unit { kind: temperature(), factor: f }
+}
+
+/// The Fahrenheit scale: degrees of 5/9 K from 459.67 of them above absolute zero.
+pub fn fahrenheit() -> quantity.Scale {
+    let u = degree_fahrenheit()
+    quantity.Scale {
+        unit: u.clone(),
+        origin: quantity.Quantity.make(quantity.Decimal.make_i64(45967, -2), move u),
+        symbol: "°F",
+    }
+}
+
+/// The Rankine scale: degrees of 5/9 K from absolute zero (0 K).
+pub fn rankine() -> quantity.Scale {
+    let u = degree_fahrenheit()
+    quantity.Scale {
+        unit: u.clone(),
+        origin: quantity.Quantity.make(quantity.Decimal.zero(), move u),
+        symbol: "°R",
+    }
+}
+
+/// Convert a nanosecond offset (exact i64) to a time Quantity in nanoseconds.
+pub fn from_nanos(ns: i64) -> quantity.Quantity {
+    quantity.Quantity.make(quantity.Decimal.from_i64(ns), nanosecond())
+}
+
+/// Convert a time Quantity to an exact nanosecond i64 count; fails with KindMismatch or OutOfRange.
+pub fn to_nanos(q: quantity.Quantity) -> i64 fails { quantity.Undefined } {
+    if q.unit.kind != time() {
+        fail .KindMismatch
+    }
+    let n = q.value().mul(quantity.Rat.pow10(9))
+    if !n.den.is_one() {
+        fail .OutOfRange
+    }
+    match n.num.to_i64() {
+        .Some(v) => v,
+        .None => fail .OutOfRange,
+    }
+}

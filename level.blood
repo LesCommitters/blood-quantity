@@ -1,0 +1,219 @@
+namespace quantity
+
+/// Largest k >= 0 with b^k <= n (for b > 1, n >= 1).
+pub fn ilog_nat(b: u64, n: BigInt) -> u64 {
+    let base = BigInt.from_u64(b)
+    let cur = n.clone()
+    let k: u64 = 0
+    while cur >= base {
+        cur = cur.div(base) ?? BigInt.zero()
+        k = k + 1
+    }
+    k
+}
+
+/// Floor of log_b(r) for positive rational r and base b > 1: the unique N with b^N <= r < b^(N+1).
+pub fn floor_log(b: u64, r: Rat) -> i64 fails { Undefined } {
+    if b <= 1 || !r.is_pos() {
+        fail .OutOfDomain
+    }
+    let a = r.num.clone()
+    let c = r.den.clone()
+    if c <= a {
+        let q = a.div(c)?
+        ilog_nat(b, q).to_i64()
+    } else {
+        let q = c.sub(BigInt.one()).div(a)?
+        let k = ilog_nat(b, q).to_i64()
+        -(k + 1)
+    }
+}
+
+/// Exact integer logarithm: Some(n) when b^n == r, None otherwise.
+pub fn exact_log(b: u64, r: Rat) -> Option<i64> {
+    if b <= 1 || !r.is_pos() {
+        return .None
+    }
+    let fl = floor_log(b, r) ?? 0
+    let p = Rat.from_i64(b.to_i64()).pow(fl) ?? Rat.zero()
+    if p == r {
+        .Some(fl)
+    } else {
+        .None
+    }
+}
+
+/// A logarithmic scale of a kind (e.g. dBm, dB SPL, octaves, pH).
+@derive(Eq)
+pub struct LogScale {
+    pub reference: Quantity,
+    pub base: u64,
+    pub per_base: u64,
+    pub exponent: u64,
+    pub negated: bool,
+    pub symbol: str,
+}
+
+/// A logarithmic level: Nothing (-inf dB, silence) or Finite(steps).
+@derive(Eq)
+pub enum Level {
+    Nothing,
+    Finite(Decimal),
+}
+
+impl std.Show for Level {
+    pub fn show(l: Level, mut s: str) {
+        match l {
+            .Nothing => s.push("-inf"),
+            .Finite(d) => s.push(d.to_str()),
+        }
+    }
+}
+
+/// Construct a checked LogScale: fails with OutOfDomain unless reference > 0, base > 1, per_base * exponent > 0.
+pub fn LogScale.make(
+    move reference: Quantity,
+    base: u64,
+    per_base: u64,
+    exponent: u64,
+    negated: bool,
+    symbol: str,
+) -> LogScale fails { Undefined } {
+    if !reference.value().is_pos() || base <= 1 || per_base == 0 || exponent == 0 {
+        fail .OutOfDomain
+    }
+    LogScale { reference, base, per_base, exponent, negated, symbol: symbol.clone() }
+}
+
+/// Steps per factor of the base (negative if scale counts down, e.g. pH).
+pub fn LogScale.steps(s: LogScale) -> i64 {
+    let mag = (s.per_base * s.exponent).to_i64()
+    if s.negated { -mag } else { mag }
+}
+
+/// Ratio of x to the scale's reference.
+pub fn LogScale.ratio(s: LogScale, x: Quantity) -> Rat fails { Undefined } {
+    if x.unit.kind != s.reference.unit.kind {
+        fail .KindMismatch
+    }
+    x.value().div(s.reference.value())?
+}
+
+/// Exact gain of a positive ratio: NonTerminating unless the ratio is a whole power of the base.
+pub fn LogScale.gain(s: LogScale, r: Rat) -> Decimal fails { Undefined } {
+    if !r.is_pos() {
+        fail .OutOfDomain
+    }
+    match exact_log(s.base, r) {
+        .Some(n) => Decimal.from_i64(s.steps() * n),
+        .None => fail .NonTerminating,
+    }
+}
+
+/// Exact level of a quantity: Nothing for zero, OutOfDomain for negative,
+/// NonTerminating unless ratio is a whole power of the base.
+pub fn LogScale.level(s: LogScale, x: Quantity) -> Level fails { Undefined } {
+    if x.unit.kind != s.reference.unit.kind {
+        fail .KindMismatch
+    }
+    if x.value().is_zero() {
+        return .Nothing
+    }
+    let r = s.ratio(x)?
+    let g = s.gain(r)?
+    .Finite(g)
+}
+
+priv fn base_pow(base: u64, n: i64) -> Decimal fails { Undefined } {
+    if n >= 0 {
+        let p = BigInt.from_u64(base).pow(n.to_u64())
+        Decimal.from_bigint(move p)
+    } else {
+        let p = BigInt.from_u64(base).pow((-n).to_u64())
+        Decimal.one().div(Decimal.from_bigint(move p))?
+    }
+}
+
+/// Convert a Level back to a Quantity, exactly (NonTerminating if not a whole multiple of steps).
+pub fn LogScale.to_quantity(s: LogScale, lvl: Level) -> Quantity fails { Undefined } {
+    match lvl {
+        .Nothing => s.reference.times_i64(0),
+        .Finite(d) => {
+            let t = d.val.div(Rat.from_i64(s.steps()))?
+            if !t.den.is_one() {
+                fail .NonTerminating
+            }
+            let .Some(n) = t.num.to_i64() else {
+                fail .OutOfRange
+            }
+            let c = base_pow(s.base, n)?
+            s.reference.times_decimal(c)
+        },
+    }
+}
+
+/// Certified level rounded down to `decimals` decimals of a step, via exact integer power comparisons.
+pub fn LogScale.level_floor(s: LogScale, x: Quantity, decimals: u64) -> Level fails { Undefined } {
+    if x.unit.kind != s.reference.unit.kind {
+        fail .KindMismatch
+    }
+    let xv = x.value()
+    if xv.is_neg() {
+        fail .OutOfDomain
+    }
+    if xv.is_zero() {
+        return .Nothing
+    }
+    let r = s.ratio(x)?
+    let p10 = BigInt.pow10(decimals).to_u64() ?? 1
+    let exp = (s.per_base * s.exponent * p10).to_i64()
+    let rp = r.pow(exp)?
+    let n = floor_log(s.base, rp)?
+    let signed = if s.negated { -n } else { n }
+    .Finite(Decimal.make_i64(signed, -(decimals.to_i64())))
+}
+
+/// Certified level rounded to the nearest 10^-decimals of a step (half up), via exact power comparisons.
+pub fn LogScale.level_nearest(s: LogScale, x: Quantity, decimals: u64) -> Level fails { Undefined } {
+    if x.unit.kind != s.reference.unit.kind {
+        fail .KindMismatch
+    }
+    let xv = x.value()
+    if xv.is_neg() {
+        fail .OutOfDomain
+    }
+    if xv.is_zero() {
+        return .Nothing
+    }
+    let r = s.ratio(x)?
+    let p10 = BigInt.pow10(decimals).to_u64() ?? 1
+    let exp = (2 * s.per_base * s.exponent * p10).to_i64()
+    let rp = r.pow(exp)?
+    let n2 = floor_log(s.base, rp)?
+    // Floor division of (n2 + 1) by 2
+    let n = std.i64.div_floor(n2 + 1, 2)
+    let signed = if s.negated { -n } else { n }
+    .Finite(Decimal.make_i64(signed, -(decimals.to_i64())))
+}
+
+/// Total level of incoherent power sources: sums quantities exactly, rounds once.
+pub fn LogScale.sum_powers(s: LogScale, xs: [Quantity], decimals: u64) -> Level fails { Undefined } {
+    let total = sum_in(s.reference.unit, xs)?
+    s.level_nearest(total, decimals)?
+}
+
+/// Move a level by a gain (Nothing stays Nothing).
+pub fn Level.add(l: Level, g: Decimal) -> Level {
+    match l {
+        .Nothing => .Nothing,
+        .Finite(d) => .Finite(d.add(g)),
+    }
+}
+
+/// Gain from level `a` to level `b`: OutOfDomain when either is Nothing.
+pub fn Level.gain_to(a: Level, b: Level) -> Decimal fails { Undefined } {
+    match (a, b) {
+        (.Finite(x), .Finite(y)) => y.sub(x),
+        _ => fail .OutOfDomain,
+    }
+}

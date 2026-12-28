@@ -1,0 +1,166 @@
+namespace quantity
+
+test "bigint arithmetic and division" {
+    let a = BigInt.from_i64(123456789012345)
+    let b = BigInt.from_i64(987654321098765)
+    let sum = a.add(b)
+    assert sum.to_str() == "1111111110111110"
+    assert sum.sub(a) == b
+    assert a.sub(b) == b.sub(a).neg()
+
+    let p = BigInt.from_i64(1000000000).mul(BigInt.from_i64(1000000000))
+    assert p.to_str() == "1000000000000000000"
+    let (q, r) = p.add(BigInt.from_i64(42)).div_rem(BigInt.from_i64(1000000000))?
+    assert q == BigInt.from_i64(1000000000)
+    assert r == BigInt.from_i64(42)
+
+    assert BigInt.from_i64(48).gcd(BigInt.from_i64(18)) == BigInt.from_i64(6)
+    assert BigInt.from_i64(-7).div_floor_pos(BigInt.from_i64(3))? == BigInt.from_i64(-3)
+    assert BigInt.parse("-999999999999999999999") is .Some(big) && big.to_str() == "-999999999999999999999"
+}
+
+test "rat reduction and rounding modes" {
+    let a = Rat.from_i64_pair(6, -9)?
+    assert a.num == BigInt.from_i64(-2)
+    assert a.den == BigInt.from_i64(3)
+    assert a.floor() == BigInt.from_i64(-1)
+    assert a.ceil() == BigInt.from_i64(0)
+
+    let half = Rat.from_i64_pair(5, 2)? // 2.5
+    assert round_rat(half, .Floor) == BigInt.from_i64(2)
+    assert round_rat(half, .Ceil) == BigInt.from_i64(3)
+    assert round_rat(half, .HalfEven) == BigInt.from_i64(2)
+    assert round_rat(half, .HalfOdd) == BigInt.from_i64(3)
+    assert round_rat(half, .HalfFromZero) == BigInt.from_i64(3)
+    assert round_rat(half, .HalfToZero) == BigInt.from_i64(2)
+
+    let three_half = Rat.from_i64_pair(7, 2)? // 3.5
+    assert round_rat(three_half, .HalfEven) == BigInt.from_i64(4)
+    assert round_rat(three_half, .HalfOdd) == BigInt.from_i64(3)
+}
+
+test "decimal exactness and float conversion" {
+    let a = Decimal.parse("1.50") ?? Decimal.zero()
+    let b = Decimal.parse("1.5") ?? Decimal.zero()
+    assert a == b
+    assert a.to_str() == "1.5"
+    assert (Decimal.parse("-0.05") ?? Decimal.zero()).to_str() == "-0.05"
+    assert Decimal.from_i64(1).div(Decimal.from_i64(4))? == Decimal.make_i64(25, -2)
+
+    assert (try Decimal.from_i64(1).div(Decimal.from_i64(3))) is .Err(Undefined.NonTerminating)
+    assert (try Decimal.from_i64(1).div(Decimal.zero())) is .Err(Undefined.DivisionByZero)
+
+    assert decimal_of_f64(0.1)? == Decimal.make_i64(1, -1)
+    assert decimal_of_f64(-2.25)? == Decimal.make_i64(-225, -2)
+    assert (try decimal_of_f64(std.f64.NAN)) is .Err(Undefined.OutOfDomain)
+}
+
+test "kind group laws, parsing, ordering, interner, product cache" {
+    let m = Kind.base("m")
+    let s = Kind.base("s")
+    let kg = Kind.base("kg")
+
+    let force = kg.mul(m).mul(s.zpow(-2))
+    assert force.print() == "kg·m·s^-2"
+    assert Kind.parse("kg·m·s^-2") == .Some(force.clone())
+    assert Kind.parse("1") == .Some(Kind.one())
+
+    // Group laws
+    assert m.mul(s) == s.mul(m)
+    assert m.mul(s).mul(kg) == m.mul(s.mul(kg))
+    assert m.mul(Kind.one()) == m
+    assert m.mul(m.inv()) == Kind.one()
+    assert s.mul(m.div(s)) == m
+
+    // Ordering
+    assert Kind.base("a") < Kind.base("b")
+    assert Kind.base("kg") < Kind.base("m")
+
+    // Name validation
+    assert Name.make("EUR").is_some()
+    assert Name.make("a b").is_none()
+    assert Name.make("1").is_none()
+    assert Name.make("m²").is_none()
+    assert Kind.of_entries_checked([KindEntry { name: "m", exp: 1 }, KindEntry { name: "s", exp: -2 }]).is_some()
+    assert Kind.of_entries_checked([KindEntry { name: "m/s", exp: 1 }]).is_none()
+
+    // Interner & ProductCache
+    let interner = Interner.new()
+    let k1 = interner.intern(force)
+    let k2 = interner.intern(Kind.parse("kg·m·s^-2") ?? Kind.one())
+    assert k1 == k2
+    assert interner.size() == 1
+
+    let cache = ProductCache.new()
+    let p1 = cache.mul(kg, m)
+    let p2 = cache.mul(kg, m)
+    assert p1 == p2
+    assert p1 == kg.mul(m)
+    assert cache.size() == 1
+}
+
+test "kind tree flows and drops" {
+    let cents = Kind.base("Cents")
+    let fee = child_kind(cents, "Fee")
+    let price = child_kind(cents, "Price")
+    let tree = Tree.new([
+        TreeEntry { child: "Fee", parent: cents.clone() },
+        TreeEntry { child: "Price", parent: cents.clone() },
+    ])
+    assert fee.flows_by(tree, ["Fee"], cents)
+    assert fee.root(tree) == cents
+    assert price.root(tree) == cents
+    assert !cents.flows_by(tree, ["Fee"], fee)
+    // Drop commutes with product
+    let poste = Kind.base("Poste")
+    assert fee.div(poste).drop(["Fee"]) == fee.drop(["Fee"]).div(poste.drop(["Fee"]))
+}
+
+test "unit parsing, printing, and vocabulary" {
+    let v = Vocabulary.new([
+        DimDef {
+            key: "EUR",
+            units: [
+                UnitDef { symbol: "€", factor: .Ten(0) },
+                UnitDef { symbol: "k€", factor: .Ten(3) },
+            ],
+        },
+        DimDef {
+            key: "m",
+            units: [
+                UnitDef { symbol: "km", factor: .Ten(3) },
+                UnitDef { symbol: "ft", factor: .Times("0.3048") },
+            ],
+        },
+        DimDef {
+            key: "s",
+            units: [
+                UnitDef { symbol: "h", factor: .Times("3600") },
+            ],
+        },
+    ])?
+    assert v.parse_unit("km/h") is .Some(kmh) && kmh.kind.print() == "m·s^-1"
+    assert v.parse_unit("m²") is .Some(m2) && m2.kind.print() == "m^2"
+    assert v.parse_unit("1/s") is .Some(hz) && hz.kind.print() == "s^-1"
+    // Ambiguous double slash or product in denominator refused
+    assert v.parse_unit("m/s/s").is_none()
+    assert v.parse_unit("m/s·s").is_none()
+    assert v.parse_unit("furlong").is_none()
+
+    // Merge vocabularies
+    let v2 = Vocabulary.new([
+        DimDef { key: "kg", units: [UnitDef { symbol: "g", factor: .Ten(-3) }] },
+    ])?
+    let merged = v.merge(v2)?
+    assert merged.unit("k€").is_some()
+    assert merged.unit("g").is_some()
+
+    // Conflicting merge fails
+    let conflict = Vocabulary.new([
+        DimDef { key: "EUR", units: [UnitDef { symbol: "€", factor: .Ten(2) }] },
+    ])?
+    let merge_failed = try { let _ = v.merge(conflict)?; false } catch {
+        Error { .. } => true,
+    }
+    assert merge_failed
+}

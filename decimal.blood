@@ -1,0 +1,271 @@
+namespace quantity
+
+/// An exact decimal amount: a rational with a finite decimal form (m / 10^n).
+/// Equal amounts are equal values (1.50 == 1.5).
+pub struct Decimal {
+    pub val: Rat,
+}
+
+pub fn Decimal.zero() -> Decimal {
+    Decimal { val: Rat.zero() }
+}
+
+pub fn Decimal.one() -> Decimal {
+    Decimal { val: Rat.one() }
+}
+
+pub fn Decimal.from_i64(n: i64) -> Decimal {
+    Decimal { val: Rat.from_i64(n) }
+}
+
+pub fn Decimal.from_bigint(move n: BigInt) -> Decimal {
+    Decimal { val: Rat.from_bigint(move n) }
+}
+
+/// m * 10^exp
+pub fn Decimal.make(move m: BigInt, exp: i64) -> Decimal {
+    if m.is_zero() {
+        return Decimal.zero()
+    }
+    Decimal { val: Rat.from_bigint(move m).mul(Rat.pow10(exp)) }
+}
+
+/// m * 10^exp from i64
+pub fn Decimal.make_i64(m: i64, exp: i64) -> Decimal {
+    Decimal.make(BigInt.from_i64(m), exp)
+}
+
+/// A rational as a decimal: fails with NonTerminating when it has no finite decimal form.
+pub fn Decimal.from_rat(move r: Rat) -> Decimal fails { Undefined } {
+    if is_decimal(r) {
+        Decimal { val: r }
+    } else {
+        fail .NonTerminating
+    }
+}
+
+/// Internal constructor when the caller already knows `r` is a decimal.
+priv fn Decimal.from_rat_unchecked(move r: Rat) -> Decimal {
+    Decimal { val: r }
+}
+
+pub fn Decimal.is_zero(d: Decimal) -> bool {
+    d.val.is_zero()
+}
+
+pub fn Decimal.is_pos(d: Decimal) -> bool {
+    d.val.is_pos()
+}
+
+pub fn Decimal.is_neg(d: Decimal) -> bool {
+    d.val.is_neg()
+}
+
+pub fn Decimal.neg(d: Decimal) -> Decimal {
+    Decimal { val: d.val.neg() }
+}
+
+pub fn Decimal.abs(d: Decimal) -> Decimal {
+    Decimal { val: d.val.abs() }
+}
+
+pub fn Decimal.add(a: Decimal, b: Decimal) -> Decimal {
+    Decimal { val: a.val.add(b.val) }
+}
+
+pub fn Decimal.sub(a: Decimal, b: Decimal) -> Decimal {
+    Decimal { val: a.val.sub(b.val) }
+}
+
+pub fn Decimal.mul(a: Decimal, b: Decimal) -> Decimal {
+    Decimal { val: a.val.mul(b.val) }
+}
+
+pub fn Decimal.npow(d: Decimal, n: u64) -> Decimal {
+    Decimal { val: d.val.pow(n.to_i64()) ?? Rat.one() }
+}
+
+/// Exact quotient: DivisionByZero for a zero divisor, NonTerminating when no finite decimal exists.
+pub fn Decimal.div(a: Decimal, b: Decimal) -> Decimal fails { Undefined } {
+    if b.val.is_zero() {
+        fail .DivisionByZero
+    }
+    let q = a.val.div(b.val)?
+    Decimal.from_rat(move q)?
+}
+
+/// Digits and number of decimals (without trailing zeros unless integer, in which case scale = 0).
+pub fn Decimal.form(d: Decimal) -> (BigInt, u64) {
+    match decimal_form(d.val) {
+        .Some(pair) => {
+            let m = pair.0
+            let n = pair.1
+            while n > 0 && m.abs_rem_u64(10) == 0 {
+                m = m.div_u64(10)
+                n = n - 1
+            }
+            (m, n)
+        },
+        .None => (BigInt.zero(), 0),
+    }
+}
+
+/// Decimal text: "-12.5", "0.05", "3".
+pub fn Decimal.to_str(d: Decimal) -> str {
+    let (m, n) = d.form()
+    let digits = m.abs().to_str()
+    let sign = if m.is_neg() { "-" } else { "" }
+    if n == 0 {
+        return "${sign}${digits}"
+    }
+    let b = std.bytes.Bytes.new()
+    if m.is_neg() {
+        b.push_byte('-')
+    }
+    if digits.len() <= n {
+        b.push_str("0.")
+        let zeros = n - digits.len()
+        for _ in 0..zeros {
+            b.push_byte('0')
+        }
+        b.push_str(digits)
+    } else {
+        let cut = digits.len() - n
+        b.push_str(digits[0..cut])
+        b.push_byte('.')
+        b.push_str(digits[cut..digits.len()])
+    }
+    b.to_str() ?? "0"
+}
+
+/// Parse a plain decimal: "-12.5", "0.05", "3".
+pub fn Decimal.parse(t: str) -> Option<Decimal> {
+    if t.len() == 0 {
+        return .None
+    }
+    let neg = false
+    let body = t
+    if t.byte(0) == '-' {
+        neg = true
+        body = t[1..t.len()]
+    }
+    if body.len() == 0 {
+        return .None
+    }
+    let dot_idx: Option<u64> = .None
+    for i in 0..body.len() {
+        let ch = body.byte(i)
+        if ch == '.' {
+            if dot_idx.is_some() {
+                return .None
+            }
+            dot_idx = .Some(i)
+        } else if ch < '0' || ch > '9' {
+            return .None
+        }
+    }
+    match dot_idx {
+        .None => {
+            let n = BigInt.parse(body)?
+            let signed = if neg { n.neg() } else { move n }
+            .Some(Decimal.from_bigint(move signed))
+        },
+        .Some(pos) => {
+            if pos == 0 || pos + 1 >= body.len() {
+                return .None
+            }
+            let w_str = body[0..pos]
+            let f_str = body[(pos + 1)..body.len()]
+            let w = BigInt.parse(w_str)?
+            let f = BigInt.parse(f_str)?
+            let flen = f_str.len()
+            let m = w.mul(BigInt.pow10(flen)).add(f)
+            let signed = if neg { m.neg() } else { move m }
+            .Some(Decimal.make(move signed, -(flen.to_i64())))
+        },
+    }
+}
+
+/// Shortest decimal reading back as a finite f64 (e.g. 0.1 -> 0.1), or OutOfDomain for NaN/Inf.
+pub fn decimal_of_f64(f: f64) -> Decimal fails { Undefined } {
+    if !std.f64.is_finite(f) {
+        fail .OutOfDomain
+    }
+    if f == 0.0 {
+        return Decimal.zero()
+    }
+    let neg = f < 0.0
+    let af = if neg { -f } else { f }
+    // Try shortest decimal with k = 0..17 fractional digits
+    let p: f64 = 1.0
+    for k in 0..17 {
+        let scaled = af * p
+        let rounded = std.f64.round(scaled)
+        if rounded < 9007199254740992.0 && rounded / p == af {
+            let m_u64 = rounded.to_u64()
+            let m = BigInt.from_u64(m_u64)
+            let signed = if neg { m.neg() } else { move m }
+            return Decimal.make(move signed, -(k.to_i64()))
+        }
+        p = p * 10.0
+    }
+    // Fallback: format f64 via std.text.show and parse scientific/decimal
+    let s = "${f}"
+    if Decimal.parse(s) is .Some(d) {
+        return d
+    }
+    // Parse scientific notation like "1.23e-20"
+    let e_pos: Option<u64> = .None
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == 'e' || ch == 'E' {
+            e_pos = .Some(i)
+            break
+        }
+    }
+    if e_pos is .Some(ep) {
+        let mant_str = s[0..ep]
+        let exp_str = s[(ep + 1)..s.len()]
+        let exp_clean = if exp_str.len() > 0 && exp_str.byte(0) == '+' {
+            exp_str[1..exp_str.len()]
+        } else {
+            exp_str
+        }
+        if Decimal.parse(mant_str) is .Some(mant) {
+            if BigInt.parse(exp_clean) is .Some(eb) {
+                if eb.to_i64() is .Some(ei) {
+                    return Decimal { val: mant.val.mul(Rat.pow10(ei)) }
+                }
+            }
+        }
+    }
+    fail .OutOfDomain
+}
+
+impl std.Eq for Decimal {
+    pub fn eq(a: Decimal, b: Decimal) -> bool {
+        a.val == b.val
+    }
+}
+
+impl std.Ord for Decimal {
+    pub fn cmp(a: Decimal, b: Decimal) -> Ordering {
+        a.val.cmp(b.val)
+    }
+    pub fn unordered(v: Decimal) -> bool {
+        let _ = v
+        false
+    }
+}
+
+impl std.Hash for Decimal {
+    pub fn hash(d: Decimal) -> u64 {
+        d.val.hash()
+    }
+}
+
+impl std.Show for Decimal {
+    pub fn show(d: Decimal, mut s: str) {
+        s.push(d.to_str())
+    }
+}

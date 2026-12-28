@@ -1,0 +1,227 @@
+namespace quantity
+
+priv fn billing_vocab() -> Vocabulary {
+    Vocabulary.new([
+        DimDef {
+            key: "EUR",
+            units: [
+                UnitDef { symbol: "€", factor: .Ten(0) },
+                UnitDef { symbol: "k€", factor: .Ten(3) },
+            ],
+        },
+    ]) ?? Vocabulary.empty()
+}
+
+priv fn hourly_vocab() -> Vocabulary {
+    Vocabulary.new([
+        DimDef {
+            key: "s",
+            units: [
+                UnitDef { symbol: "min", factor: .Times("60") },
+                UnitDef { symbol: "h", factor: .Times("3600") },
+            ],
+        },
+    ]) ?? Vocabulary.empty()
+}
+
+priv fn eur_q(m: i64, exp: i64) -> Quantity {
+    Quantity.make(Decimal.make_i64(m, exp), Unit.base(Kind.base("EUR")))
+}
+
+priv fn norm_spaces(s: str) -> str {
+    s.replace("\u{202F}", " ").replace("\u{2009}", " ")
+}
+
+test "codec writing notations, layouts, units, precision" {
+    let v = billing_vocab()
+    let cents = Precision { scale: 2, mode: .HalfEven }
+
+    let c_en = Codec.new(v.clone(), Notation.en())?
+    assert c_en.encode(eur_q(12345675, -1))? == "1,234,567.5 €"
+
+    let c_fr = Codec.new(v.clone(), Notation { precision: .Some(cents), ..Notation.fr() })?
+    assert norm_spaces(c_fr.encode(eur_q(12345, -1))?) == "1 234,50 €"
+
+    let c_de = Codec.new(v.clone(), Notation.de())?
+    assert c_de.encode(eur_q(12345675, -1))? == "1.234.567,5 €"
+
+    let c_ch = Codec.new(v.clone(), Notation.ch())?
+    assert c_ch.encode(eur_q(12345675, -1))? == "1'234'567.5 €"
+
+    let c_si = Codec.new(v.clone(), Notation.si())?
+    assert norm_spaces(c_si.encode(eur_q(12345675, -1))?) == "1 234 567.5 €"
+
+    let c_in = Codec.new(v.clone(), Notation.india())?
+    assert c_in.encode(eur_q(12345675, -1))? == "12,34,567.5 €"
+    assert c_in.encode(eur_q(123, 0))? == "123 €"
+    assert c_in.encode(eur_q(1234, 0))? == "1,234 €"
+
+    // Layouts: before, accounting parentheses, no space
+    let c_before = Codec.new(v.clone(), Notation { position: .Before, space: "" })?
+    assert c_before.encode(eur_q(-1250, -2))? == "-€12.5"
+
+    let c_acct = Codec.new(v.clone(), Notation { position: .Before, space: "", negative: .Parentheses, precision: .Some(cents) })?
+    assert c_acct.encode(eur_q(-1250, -2))? == "(€12.50)"
+
+    // Unit choices: as-is, base, compact, preferred
+    let plain = Codec.new(v.clone(), Notation.default())?
+    let k_eur = Quantity.make(Decimal.from_i64(2), Unit.decimal(Kind.base("EUR"), 3))
+    assert plain.encode(k_eur)? == "2 k€"
+
+    let c_base = Codec.new(v.clone(), Notation { unit: .Base })?
+    assert c_base.encode(k_eur)? == "2000 €"
+
+    let c_compact = Codec.new(v.clone(), Notation { unit: .Compact })?
+    assert c_compact.encode(eur_q(25000, 0))? == "25 k€"
+    assert c_compact.encode(eur_q(25, 0))? == "25 €"
+
+    let c_pref = Codec.new(v.clone(), Notation { unit: .Preferred([PreferredUnit { kind_key: "EUR", symbol: "k€" }]) })?
+    assert c_pref.encode(eur_q(1500, 0))? == "1.5 k€"
+
+    // Minimum decimals
+    let c_min0 = Codec.new(v.clone(), Notation { precision: .Some(Precision { scale: 2, mode: .HalfEven, minimum: .Some(0) }) })?
+    assert c_min0.encode(eur_q(5, 0))? == "5 €"
+    assert c_min0.encode(eur_q(55, -1))? == "5.5 €"
+}
+
+test "codec reading lenient, strict, groups, compound, fractions, space_product" {
+    let v = billing_vocab()
+    let plain = Codec.new(v.clone(), Notation.default())?
+    let strict = Codec.new(v.clone(), Notation { read: Reading.strict() })?
+
+    assert plain.decode("5 €")?.value() == Rat.from_i64(5)
+    assert plain.decode("5e3 €")?.value() == Rat.from_i64(5000)
+    assert plain.decode("1.5×10^3 €")?.value() == Rat.from_i64(1500)
+    assert plain.decode("1.5·10³ €")?.value() == Rat.from_i64(1500)
+    assert plain.decode("2E-2 €")?.value() == Rat.from_i64_pair(2, 100)?
+    assert plain.decode("−5 €")?.value() == Rat.from_i64(-5)
+    assert plain.decode("+5 €")?.value() == Rat.from_i64(5)
+    assert plain.decode(".5 €")?.value() == Rat.from_i64_pair(1, 2)?
+    assert plain.decode("007 €")?.value() == Rat.from_i64(7)
+    assert plain.decode("5€")?.value() == Rat.from_i64(5)
+    assert plain.decode("  5   €  ")?.value() == Rat.from_i64(5)
+    assert plain.decode("€ 5")?.value() == Rat.from_i64(5)
+    assert plain.decode("5")?.value() == Rat.from_i64(5)
+    assert plain.decode("5")?.unit.kind == Kind.one()
+
+    // Strict rejects lenient forms
+    assert strict.decode("5 €")?.value() == Rat.from_i64(5)
+    let rej_sci = try { let _ = strict.decode("5e3 €")?; false } catch { Error { .. } => true }
+    assert rej_sci
+    let rej_att = try { let _ = strict.decode("5€")?; false } catch { Error { .. } => true }
+    assert rej_att
+
+    // Groups & lookalikes
+    let c_en = Codec.new(v.clone(), Notation.en())?
+    assert c_en.decode("1,234,567.5 €")?.value() == Rat.from_i64_pair(12345675, 10)?
+    let c_ch = Codec.new(v.clone(), Notation.ch())?
+    assert c_ch.decode("1’234.5 €")?.value() == Rat.from_i64_pair(12345, 10)?
+    let c_in = Codec.new(v.clone(), Notation.india())?
+    assert c_in.decode("12,34,567.5 €")?.value() == Rat.from_i64_pair(12345675, 10)?
+
+    // Accounting parentheses & anyCase
+    let c_par = Codec.new(v.clone(), Notation { read: Reading { parentheses: true } })?
+    assert c_par.decode("(12.50 €)")?.value() == Rat.from_i64_pair(-25, 2)?
+    let c_case = Codec.new(v.clone(), Notation { read: Reading { any_case: true } })?
+    assert c_case.decode("5 K€")?.value() == Rat.from_i64(5000)
+
+    // Compound amounts & space product on SI
+    let si_v = si.vocabulary()
+    let c_comp = Codec.new(si_v.clone(), Notation { read: Reading { compound: true } })?
+    assert c_comp.decode("1 km 200 m")?.value() == Rat.from_i64(1200)
+    assert c_comp.decode("1 h 30 min")?.value() == Rat.from_i64(5400)
+
+    let c_sp = Codec.new(si_v.clone(), Notation { read: Reading { space_product: true } })?
+    assert c_sp.decode("9.81 m s^-2")?.value() == Rat.from_i64_pair(981, 100)?
+    assert c_sp.decode("5 kW h")?.unit.kind.print() == "kg·m^2·s^-2"
+
+    // Fractions
+    let hv = hourly_vocab()
+    let c_frac = Codec.new(hv, Notation {
+        unit: .Preferred([PreferredUnit { kind_key: "s", symbol: "h" }]),
+        fractions: true,
+    })?
+    let min_u = Unit { kind: Kind.base("s"), factor: Rat.from_i64(60) }
+    assert c_frac.encode(Quantity.make(Decimal.from_i64(1), min_u.clone()))? == "1/60 h"
+    assert c_frac.encode(Quantity.make(Decimal.from_i64(-90), min_u.clone()))? == "-1.5 h"
+    assert c_frac.encode(Quantity.make(Decimal.from_i64(-100), min_u))? == "-5/3 h"
+    assert c_frac.decode("1/60 h")?.value() == Rat.from_i64(60)
+    assert c_frac.decode("1 1/2 h")?.value() == Rat.from_i64(5400)
+    assert c_frac.decode("½ h")?.value() == Rat.from_i64(1800)
+    assert c_frac.decode("1½ h")?.value() == Rat.from_i64(5400)
+    assert c_frac.decode("-1/3 h")?.value() == Rat.from_i64(-1200)
+}
+
+test "compiled codec, pairing, merging, and round-trips" {
+    let v = billing_vocab()
+    let notations: Vec<Notation> = [
+        Notation.default(),
+        Notation.en(),
+        Notation.fr(),
+        Notation.de(),
+        Notation.ch(),
+        Notation.si(),
+        Notation.india(),
+        Notation { position: .Before, space: "", negative: .Parentheses, ..Notation.en() },
+        Notation { read: Reading.strict(), ..Notation.fr() },
+        Notation { read: Reading.strict(), negative: .Parentheses, ..Notation.india() },
+    ]
+    let vals: Vec<i64> = [0, 1, 7, 12, 999, 1000, 1234, 99999, 1234567, 123456789]
+    let exps: Vec<i64> = [0, -1, -2, -3, 2]
+    for n in notations {
+        let c = Codec.new(v.clone(), n.clone())?
+        for m in vals {
+            for e in exps {
+                let q1 = eur_q(m, e)
+                let t1 = c.encode(q1)?
+                assert c.decode(t1)?.value() == q1.value()
+                let q2 = eur_q(-m, e)
+                let t2 = c.encode(q2)?
+                assert c.decode(t2)?.value() == q2.value()
+            }
+        }
+    }
+
+    // Compiled codec agrees with plain codec on SI
+    let si_c = Codec.new(si.vocabulary(), Notation.default())?
+    let si_comp = si_c.compile()
+    for text in ["90 km/h", "3 N", "9.81 m·s^-2", "1e3 kWh", "7"] {
+        let a = si_c.decode(text)?
+        let b = si_comp.decode(text)?
+        assert a == b
+    }
+
+    // Pairing
+    let wide = Vocabulary.new([
+        DimDef {
+            key: "EUR",
+            units: [
+                UnitDef { symbol: "€", factor: .Ten(0) },
+                UnitDef { symbol: "k€", factor: .Ten(3) },
+                UnitDef { symbol: "M€", factor: .Ten(6) },
+            ],
+        },
+    ])?
+    let p = pair(Encoder { vocabulary: v.clone(), style: Notation.default() }, Decoder { vocabulary: wide, style: Notation.default() })?
+    assert p.decode("3 M€")?.value() == Rat.from_i64(3000000)
+    assert p.encode(Quantity.make(Decimal.from_i64(2), Unit.decimal(Kind.base("EUR"), 3)))? == "2 k€"
+
+    // Merging
+    let merged = Codec.new(v.clone(), Notation.default())?.merge(si_c)?
+    assert merged.decode("5 €")?.value() == Rat.from_i64(5)
+    assert merged.decode("90 km/h")?.value() == Rat.from_i64(25)
+}
+
+test "property: codec round-trip across random decimals" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let v = billing_vocab()
+    let c = Codec.new(v, Notation.en())?
+    let mag = t.pick(100000000).to_i64()
+    let neg = t.pick(2) == 1
+    let exp = t.pick(7).to_i64() - 4
+    let m = if neg { -mag } else { mag }
+    let q = eur_q(m, exp)
+    let text = c.encode(q)?
+    let back = c.decode(text)?
+    assert back == q
+}

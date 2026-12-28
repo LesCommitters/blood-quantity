@@ -1,0 +1,424 @@
+namespace quantity
+
+/// One entry in a canonical Kind: a dimension name and a non-zero integer exponent.
+@derive(Eq)
+pub struct KindEntry {
+    pub name: str,
+    pub exp: i64,
+}
+
+/// Canonical exponent map over named dimensions, sorted strictly by name, with no zero exponents.
+/// Hash is cached once on construction so unequal kinds can be rejected in O(1).
+pub struct Kind {
+    pub entries: Vec<KindEntry>,
+    pub cached_hash: u64,
+}
+
+priv fn compute_entries_hash(entries: [KindEntry]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for e in entries {
+        let nh = std.hash.fnv1a(std.bytes.of_str(e.name).view_of())
+        let eh = std.hash.mix64(e.exp.to_u64())
+        h = std.hash.wymix(h, std.hash.wymix(nh, eh))
+    }
+    std.hash.mix64(h)
+}
+
+priv fn Kind.from_canon(move entries: Vec<KindEntry>) -> Kind {
+    let h = compute_entries_hash(entries.view_of())
+    Kind { entries, cached_hash: h }
+}
+
+/// Dimensionless kind (a plain number, a rate).
+pub fn Kind.one() -> Kind {
+    Kind.from_canon([])
+}
+
+/// A named base dimension (e.g. "m", "EUR", "Cents").
+pub fn Kind.base(n: str) -> Kind {
+    Kind.from_canon([KindEntry { name: n.clone(), exp: 1 }])
+}
+
+/// A base raised to an integer power (dimensionless when e == 0).
+pub fn Kind.pow(n: str, e: i64) -> Kind {
+    if e == 0 {
+        Kind.one()
+    } else {
+        Kind.from_canon([KindEntry { name: n.clone(), exp: e }])
+    }
+}
+
+/// Whether this kind is dimensionless.
+pub fn Kind.is_one(k: Kind) -> bool {
+    k.entries.len() == 0
+}
+
+/// Exponent of a base dimension name in this kind (0 when absent).
+pub fn Kind.exp(k: Kind, x: str) -> i64 {
+    for e in k.entries {
+        if e.name == x {
+            return e.exp
+        }
+    }
+    0
+}
+
+/// Linear merge of two strictly sorted canonical entry lists, adding exponents and dropping zeros.
+priv fn merge_entries(a: [KindEntry], b: [KindEntry]) -> Vec<KindEntry> {
+    let out = Vec.with_capacity<KindEntry>(a.len() + b.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        match a[i].name.cmp(b[j].name) {
+            .Less => {
+                out.push(KindEntry { name: a[i].name.clone(), exp: a[i].exp })
+                i = i + 1
+            },
+            .Greater => {
+                out.push(KindEntry { name: b[j].name.clone(), exp: b[j].exp })
+                j = j + 1
+            },
+            .Equal => {
+                let s = a[i].exp + b[j].exp
+                if s != 0 {
+                    out.push(KindEntry { name: a[i].name.clone(), exp: s })
+                }
+                i = i + 1
+                j = j + 1
+            },
+        }
+    }
+    while i < a.len() {
+        out.push(KindEntry { name: a[i].name.clone(), exp: a[i].exp })
+        i = i + 1
+    }
+    while j < b.len() {
+        out.push(KindEntry { name: b[j].name.clone(), exp: b[j].exp })
+        j = j + 1
+    }
+    out
+}
+
+/// Product of two kinds: exponents add, result stays canonical.
+pub fn Kind.mul(a: Kind, b: Kind) -> Kind {
+    Kind.from_canon(merge_entries(a.entries.view_of(), b.entries.view_of()))
+}
+
+/// Inverse of a kind: every exponent negated.
+pub fn Kind.inv(a: Kind) -> Kind {
+    let out = Vec.with_capacity<KindEntry>(a.entries.len())
+    for e in a.entries {
+        out.push(KindEntry { name: e.name.clone(), exp: -e.exp })
+    }
+    Kind.from_canon(move out)
+}
+
+/// Quotient of two kinds.
+pub fn Kind.div(a: Kind, b: Kind) -> Kind {
+    a.mul(b.inv())
+}
+
+/// Kind raised to an integer power: every exponent multiplied by n.
+pub fn Kind.zpow(a: Kind, n: i64) -> Kind {
+    if n == 0 {
+        return Kind.one()
+    }
+    let out = Vec.with_capacity<KindEntry>(a.entries.len())
+    for e in a.entries {
+        out.push(KindEntry { name: e.name.clone(), exp: n * e.exp })
+    }
+    Kind.from_canon(move out)
+}
+
+/// Product of a list of kinds using bottom-up pairwise merge.
+pub fn Kind.mul_all(ks: [Kind]) -> Kind {
+    if ks.len() == 0 {
+        return Kind.one()
+    }
+    let cur: Vec<Kind> = []
+    for k in ks {
+        cur.push(k.clone())
+    }
+    while cur.len() > 1 {
+        let next = Vec.with_capacity<Kind>((cur.len() + 1) / 2)
+        let i: u64 = 0
+        while i < cur.len() {
+            if i + 1 < cur.len() {
+                next.push(cur[i].mul(cur[i + 1]))
+                i = i + 2
+            } else {
+                next.push(cur[i].clone())
+                i = i + 1
+            }
+        }
+        cur = next
+    }
+    cur[0].clone()
+}
+
+/// Build a canonical Kind from an arbitrary list of (name, exponent) pairs.
+pub fn Kind.of_entries(entries: [KindEntry]) -> Kind {
+    let ks = Vec.with_capacity<Kind>(entries.len())
+    for e in entries {
+        ks.push(Kind.pow(e.name, e.exp))
+    }
+    Kind.mul_all(ks.view_of())
+}
+
+/// Superscript character to ASCII digit/minus mapping.
+pub fn super_char_to_ascii(c: u32) -> Option<u8> {
+    match c {
+        0x2070 => .Some('0'), // ⁰
+        0x00B9 => .Some('1'), // ¹
+        0x00B2 => .Some('2'), // ²
+        0x00B3 => .Some('3'), // ³
+        0x2074 => .Some('4'), // ⁴
+        0x2075 => .Some('5'), // ⁵
+        0x2076 => .Some('6'), // ⁶
+        0x2077 => .Some('7'), // ⁷
+        0x2078 => .Some('8'), // ⁸
+        0x2079 => .Some('9'), // ⁹
+        0x207B => .Some('-'), // ⁻
+        _ => .None,
+    }
+}
+
+pub fn is_unicode_whitespace(c: u32) -> bool {
+    c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x0B || c == 0x0C || c == 0xA0 || c == 0x2009 || c == 0x202F
+}
+
+/// Valid dimension or unit symbol name: non-empty, not "1", free of separators (· * / ^ ( )),
+/// whitespace, and superscripts.
+pub fn valid_name(n: str) -> bool {
+    if n.len() == 0 || n == "1" {
+        return false
+    }
+    for c in n.chars() {
+        if is_unicode_whitespace(c) {
+            return false
+        }
+        if c == 0x00B7 || c == 0x2A || c == 0x2F || c == 0x5E || c == 0x28 || c == 0x29 {
+            // · * / ^ ( )
+            return false
+        }
+        if super_char_to_ascii(c).is_some() {
+            return false
+        }
+    }
+    true
+}
+
+/// Branded valid name.
+@derive(Eq, Hash)
+pub struct Name {
+    pub text: str,
+}
+
+pub fn Name.make(n: str) -> Option<Name> {
+    if valid_name(n) {
+        .Some(Name { text: n.clone() })
+    } else {
+        .None
+    }
+}
+
+pub fn Kind.of_name(n: Name) -> Kind {
+    Kind.base(n.text)
+}
+
+pub fn Kind.well_named(k: Kind) -> bool {
+    for e in k.entries {
+        if !valid_name(e.name) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn Kind.of_entries_checked(entries: [KindEntry]) -> Option<Kind> {
+    for e in entries {
+        if !valid_name(e.name) {
+            return .None
+        }
+    }
+    .Some(Kind.of_entries(entries))
+}
+
+/// Normal form as text: "Cents·Poste^-1", or "1" for dimensionless.
+pub fn Kind.print(k: Kind) -> str {
+    if k.entries.len() == 0 {
+        return "1"
+    }
+    let parts = Vec.with_capacity<str>(k.entries.len())
+    for e in k.entries {
+        if e.exp == 1 {
+            parts.push(e.name.clone())
+        } else {
+            parts.push("${e.name}^${e.exp}")
+        }
+    }
+    std.text.join(parts, "·")
+}
+
+/// Parse an exponent as written: digits with optional leading '-'.
+pub fn read_exp(e: str) -> Option<i64> {
+    if e.len() == 0 {
+        return .None
+    }
+    let body = if e.byte(0) == '-' { e[1..e.len()] } else { e }
+    if body.len() == 0 {
+        return .None
+    }
+    for i in 0..body.len() {
+        let ch = body.byte(i)
+        if ch < '0' || ch > '9' {
+            return .None
+        }
+    }
+    let b = BigInt.parse(e)?
+    b.to_i64()
+}
+
+priv fn read_entry(t: str) -> Option<KindEntry> {
+    let parts = t.split("^")
+    if parts.len() == 1 {
+        if valid_name(parts[0]) {
+            .Some(KindEntry { name: parts[0].clone(), exp: 1 })
+        } else {
+            .None
+        }
+    } else if parts.len() == 2 {
+        if valid_name(parts[0]) {
+            let e = read_exp(parts[1])?
+            .Some(KindEntry { name: parts[0].clone(), exp: e })
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+}
+
+/// Parse a Kind from its normal form: "1", or entries joined by "·".
+pub fn Kind.parse(t: str) -> Option<Kind> {
+    if t == "1" {
+        return .Some(Kind.one())
+    }
+    let parts = t.split("·")
+    let entries = Vec.with_capacity<KindEntry>(parts.len())
+    for p in parts {
+        let e = read_entry(p)?
+        entries.push(move e)
+    }
+    .Some(Kind.of_entries(entries.view_of()))
+}
+
+pub fn Kind.parse_e(t: str) -> Kind fails { Error } {
+    match Kind.parse(t) {
+        .Some(k) => k,
+        .None => fail Error.new("Invalid Dimension: $t is not a dimension's normal form"),
+    }
+}
+
+impl std.Eq for Kind {
+    pub fn eq(a: Kind, b: Kind) -> bool {
+        if a.cached_hash != b.cached_hash {
+            return false
+        }
+        if a.entries.len() != b.entries.len() {
+            return false
+        }
+        for i in 0..a.entries.len() {
+            if a.entries[i].name != b.entries[i].name || a.entries[i].exp != b.entries[i].exp {
+                return false
+            }
+        }
+        true
+    }
+}
+
+impl std.Ord for Kind {
+    pub fn cmp(a: Kind, b: Kind) -> Ordering {
+        let i: u64 = 0
+        while i < a.entries.len() && i < b.entries.len() {
+            match a.entries[i].name.cmp(b.entries[i].name) {
+                .Equal => {
+                    match a.entries[i].exp.cmp(b.entries[i].exp) {
+                        .Equal => {
+                            i = i + 1
+                        },
+                        other => return other,
+                    }
+                },
+                other => return other,
+            }
+        }
+        a.entries.len().cmp(b.entries.len())
+    }
+    pub fn unordered(v: Kind) -> bool {
+        let _ = v
+        false
+    }
+}
+
+impl std.Hash for Kind {
+    pub fn hash(k: Kind) -> u64 {
+        k.cached_hash
+    }
+}
+
+impl std.Show for Kind {
+    pub fn show(k: Kind, mut s: str) {
+        s.push(k.print())
+    }
+}
+
+/// Sharing table: stores each distinct Kind once and returns the canonical copy.
+pub struct Interner {
+    pub table: Map<Kind, Kind>,
+}
+
+pub fn Interner.new() -> Interner {
+    Interner { table: Map.new<Kind, Kind>() }
+}
+
+pub fn Interner.intern(mut t: Interner, a: Kind) -> Kind {
+    if t.table.get_cloned(a) is .Some(existing) {
+        return existing
+    }
+    t.table.insert(a.clone(), a.clone())
+    a.clone()
+}
+
+pub fn Interner.size(t: Interner) -> u64 {
+    t.table.len()
+}
+
+/// Product cache for Kinds: computes each product once.
+@derive(Eq, Hash)
+pub struct KindPair {
+    pub left: Kind,
+    pub right: Kind,
+}
+
+pub struct ProductCache {
+    pub products: Map<KindPair, Kind>,
+}
+
+pub fn ProductCache.new() -> ProductCache {
+    ProductCache { products: Map.new<KindPair, Kind>() }
+}
+
+pub fn ProductCache.mul(mut c: ProductCache, a: Kind, b: Kind) -> Kind {
+    let key = KindPair { left: a.clone(), right: b.clone() }
+    if c.products.get_cloned(key) is .Some(hit) {
+        return hit
+    }
+    let res = a.mul(b)
+    c.products.insert(KindPair { left: a.clone(), right: b.clone() }, res.clone())
+    res
+}
+
+pub fn ProductCache.size(c: ProductCache) -> u64 {
+    c.products.len()
+}

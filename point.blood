@@ -1,0 +1,110 @@
+namespace quantity
+
+/// A scale of a kind: a unit, an origin quantity, and a symbol (e.g. °C: kelvins from 273.15 K).
+@derive(Eq)
+pub struct Scale {
+    pub unit: Unit,
+    pub origin: Quantity,
+    pub symbol: str,
+}
+
+pub fn Scale.new(move unit: Unit, move origin: Quantity, symbol: str) -> Scale fails { Undefined } {
+    if unit.kind != origin.unit.kind {
+        fail .KindMismatch
+    }
+    Scale { unit, origin, symbol: symbol.clone() }
+}
+
+/// A point on a scale: its offset from the scale's origin.
+pub struct Point {
+    pub scale: Scale,
+    pub offset: Quantity,
+}
+
+/// Construct a point of an amount on a scale (e.g. 30 °C).
+pub fn Point.make(move amount: Decimal, scale: Scale) -> Point {
+    let u = scale.unit.clone()
+    Point { scale: scale.clone(), offset: Quantity.make(move amount, move u) }
+}
+
+/// The absolute quantity of a point: offset + scale.origin (30 °C -> 303.15 K).
+pub fn Point.absolute(p: Point) -> Quantity {
+    p.offset.add(p.scale.origin) ?? p.offset.clone()
+}
+
+/// The amount of a point on its scale (NonTerminating if offset has no decimal amount in scale.unit).
+pub fn Point.amount(p: Point) -> Decimal fails { Undefined } {
+    let conv = p.offset.convert(p.scale.unit)?
+    conv.amount
+}
+
+/// Difference of two points of the same kind: a Quantity, whatever their scales.
+pub fn Point.difference(p: Point, q: Point) -> Quantity fails { Undefined } {
+    let d1 = p.offset.sub(q.offset)?
+    let d2 = p.scale.origin.sub(q.scale.origin)?
+    d1.add(d2)?
+}
+
+/// Translate a point by a quantity of the same kind.
+pub fn Point.translate(p: Point, delta: Quantity) -> Point fails { Undefined } {
+    let next = p.offset.add(delta)?
+    Point { scale: p.scale.clone(), offset: next }
+}
+
+/// Convert a point to another scale of the same kind, exactly.
+pub fn Point.convert(p: Point, s: Scale) -> Point fails { Undefined } {
+    let diff = p.absolute().sub(s.origin)?
+    let off = diff.convert(s.unit)?
+    Point { scale: s.clone(), offset: off }
+}
+
+/// Convert a point to another scale, rounding the amount to `decimals` decimals.
+pub fn Point.convert_rounded(p: Point, s: Scale, decimals: u64, mode: RoundingMode) -> Point fails { Undefined } {
+    let diff = p.absolute().sub(s.origin)?
+    let off = diff.convert_rounded(s.unit, decimals, mode)?
+    Point { scale: s.clone(), offset: off }
+}
+
+/// Value equality on absolute quantities.
+pub fn Point.equiv(p: Point, q: Point) -> bool {
+    p.absolute().equiv(q.absolute())
+}
+
+impl std.Eq for Point {
+    pub fn eq(a: Point, b: Point) -> bool {
+        a.equiv(b)
+    }
+}
+
+impl std.Ord for Point {
+    pub fn cmp(a: Point, b: Point) -> Ordering {
+        a.absolute().cmp(b.absolute())
+    }
+    pub fn unordered(v: Point) -> bool {
+        let _ = v
+        false
+    }
+}
+
+impl std.Hash for Point {
+    pub fn hash(p: Point) -> u64 {
+        p.absolute().hash()
+    }
+}
+
+/// Format a point as text: "30 °C", or fallback "0 °C + <offset>" if non-terminating.
+pub fn Point.format(p: Point) -> str {
+    try {
+        let a = p.amount()?
+        "${a.to_str()} ${p.scale.symbol}"
+    } catch {
+        Undefined.NonTerminating | Undefined.KindMismatch | Undefined.DivisionByZero | Undefined.OutOfDomain | Undefined.OutOfRange | Undefined.Inexact =>
+            "0 ${p.scale.symbol} + ${p.offset.amount.to_str()} ${p.offset.unit.print()}"
+    }
+}
+
+impl std.Show for Point {
+    pub fn show(p: Point, mut s: str) {
+        s.push(p.format())
+    }
+}

@@ -1,0 +1,542 @@
+namespace quantity
+
+/// Base for BigInt limbs: 10^9, so two limbs fit in u64 without overflow on addition or multiplication.
+priv const LIMB_BASE: u64 = 1000000000
+
+/// Arbitrary-precision signed integer.
+/// Invariant:
+/// - limbs are little-endian in base 10^9, no trailing zero limbs
+/// - zero has `neg = false` and `limbs = []`
+pub struct BigInt {
+    pub neg: bool,
+    pub limbs: Vec<u32>,
+}
+
+priv fn trim_limbs(move limbs: Vec<u32>) -> Vec<u32> {
+    while limbs.len() > 0 && limbs[limbs.len() - 1] == 0 {
+        let _ = limbs.pop() ?? 0
+    }
+    limbs
+}
+
+priv fn make_bigint(neg: bool, move limbs: Vec<u32>) -> BigInt {
+    let clean = trim_limbs(move limbs)
+    if clean.len() == 0 {
+        BigInt { neg: false, limbs: clean }
+    } else {
+        BigInt { neg, limbs: clean }
+    }
+}
+
+pub fn BigInt.zero() -> BigInt {
+    BigInt { neg: false, limbs: [] }
+}
+
+pub fn BigInt.one() -> BigInt {
+    BigInt { neg: false, limbs: [1] }
+}
+
+pub fn BigInt.from_u64(n: u64) -> BigInt {
+    if n == 0 {
+        return BigInt.zero()
+    }
+    let limbs: Vec<u32> = []
+    let v = n
+    while v > 0 {
+        limbs.push((v % LIMB_BASE).to_u32())
+        v = v / LIMB_BASE
+    }
+    BigInt { neg: false, limbs }
+}
+
+pub fn BigInt.from_i64(n: i64) -> BigInt {
+    if n == 0 {
+        return BigInt.zero()
+    }
+    if n > 0 {
+        return BigInt.from_u64(n.to_u64())
+    }
+    // Handle i64.MIN safely without overflow
+    if n == std.i64.MIN {
+        let mag = (std.i64.MAX.to_u64()) + 1
+        let b = BigInt.from_u64(mag)
+        return BigInt { neg: true, limbs: b.limbs }
+    }
+    let b = BigInt.from_u64((-n).to_u64())
+    BigInt { neg: true, limbs: b.limbs }
+}
+
+pub fn BigInt.is_zero(x: BigInt) -> bool {
+    x.limbs.len() == 0
+}
+
+pub fn BigInt.is_neg(x: BigInt) -> bool {
+    x.neg && x.limbs.len() > 0
+}
+
+pub fn BigInt.is_pos(x: BigInt) -> bool {
+    !x.neg && x.limbs.len() > 0
+}
+
+pub fn BigInt.is_one(x: BigInt) -> bool {
+    !x.neg && x.limbs.len() == 1 && x.limbs[0] == 1
+}
+
+pub fn BigInt.neg(x: BigInt) -> BigInt {
+    if x.is_zero() {
+        BigInt.zero()
+    } else {
+        BigInt { neg: !x.neg, limbs: x.limbs.clone() }
+    }
+}
+
+pub fn BigInt.abs(x: BigInt) -> BigInt {
+    BigInt { neg: false, limbs: x.limbs.clone() }
+}
+
+pub fn BigInt.is_even(x: BigInt) -> bool {
+    if x.limbs.len() == 0 {
+        true
+    } else {
+        x.limbs[0] % 2 == 0
+    }
+}
+
+pub fn BigInt.to_i64(x: BigInt) -> Option<i64> {
+    if x.limbs.len() == 0 {
+        return .Some(0)
+    }
+    let acc: u64 = 0
+    let i = x.limbs.len()
+    while i > 0 {
+        i = i - 1
+        if acc > (std.u64.MAX / LIMB_BASE) {
+            return .None
+        }
+        acc = acc * LIMB_BASE
+        let d = x.limbs[i].to_u64()
+        if acc > std.u64.MAX - d {
+            return .None
+        }
+        acc = acc + d
+    }
+    if x.neg {
+        let max_neg = std.i64.MAX.to_u64() + 1
+        if acc > max_neg {
+            return .None
+        }
+        if acc == max_neg {
+            return .Some(std.i64.MIN)
+        }
+        .Some(-(acc.to_i64()))
+    } else {
+        if acc > std.i64.MAX.to_u64() {
+            return .None
+        }
+        .Some(acc.to_i64())
+    }
+}
+
+pub fn BigInt.to_u64(x: BigInt) -> Option<u64> {
+    if x.neg {
+        return .None
+    }
+    if x.limbs.len() == 0 {
+        return .Some(0)
+    }
+    let acc: u64 = 0
+    let i = x.limbs.len()
+    while i > 0 {
+        i = i - 1
+        if acc > (std.u64.MAX / LIMB_BASE) {
+            return .None
+        }
+        acc = acc * LIMB_BASE
+        let d = x.limbs[i].to_u64()
+        if acc > std.u64.MAX - d {
+            return .None
+        }
+        acc = acc + d
+    }
+    .Some(acc)
+}
+
+priv fn cmp_mag(a: [u32], b: [u32]) -> Ordering {
+    if a.len() < b.len() {
+        return .Less
+    }
+    if a.len() > b.len() {
+        return .Greater
+    }
+    let i = a.len()
+    while i > 0 {
+        i = i - 1
+        if a[i] < b[i] {
+            return .Less
+        }
+        if a[i] > b[i] {
+            return .Greater
+        }
+    }
+    .Equal
+}
+
+priv fn add_mag(a: [u32], b: [u32]) -> Vec<u32> {
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    let out = Vec.with_capacity<u32>(n + 1)
+    let carry: u64 = 0
+    for i in 0..n {
+        let da: u64 = if i < a.len() { a[i].to_u64() } else { 0 }
+        let db: u64 = if i < b.len() { b[i].to_u64() } else { 0 }
+        let s = da + db + carry
+        if s >= LIMB_BASE {
+            out.push((s - LIMB_BASE).to_u32())
+            carry = 1
+        } else {
+            out.push(s.to_u32())
+            carry = 0
+        }
+    }
+    if carry > 0 {
+        out.push(carry.to_u32())
+    }
+    out
+}
+
+/// Assumes a >= b.
+priv fn sub_mag(a: [u32], b: [u32]) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(a.len())
+    let borrow: i64 = 0
+    for i in 0..a.len() {
+        let da = a[i].to_i64()
+        let db = if i < b.len() { b[i].to_i64() } else { 0 }
+        let d = da - db - borrow
+        if d < 0 {
+            out.push((d + LIMB_BASE.to_i64()).to_u32())
+            borrow = 1
+        } else {
+            out.push(d.to_u32())
+            borrow = 0
+        }
+    }
+    trim_limbs(move out)
+}
+
+priv fn mul_mag(a: [u32], b: [u32]) -> Vec<u32> {
+    if a.len() == 0 || b.len() == 0 {
+        return []
+    }
+    let out = Vec.filled<u32>(a.len() + b.len(), 0)
+    for i in 0..a.len() {
+        let carry: u64 = 0
+        let ai = a[i].to_u64()
+        for j in 0..b.len() {
+            let cur = out[i + j].to_u64() + ai * b[j].to_u64() + carry
+            out[i + j] = (cur % LIMB_BASE).to_u32()
+            carry = cur / LIMB_BASE
+        }
+        let k = i + b.len()
+        while carry > 0 {
+            let cur = out[k].to_u64() + carry
+            out[k] = (cur % LIMB_BASE).to_u32()
+            carry = cur / LIMB_BASE
+            k = k + 1
+        }
+    }
+    trim_limbs(move out)
+}
+
+priv fn div_rem_small(a: [u32], d: u64) -> (Vec<u32>, u64) {
+    let q = Vec.filled<u32>(a.len(), 0)
+    let rem: u64 = 0
+    let i = a.len()
+    while i > 0 {
+        i = i - 1
+        let cur = rem * LIMB_BASE + a[i].to_u64()
+        q[i] = (cur / d).to_u32()
+        rem = cur % d
+    }
+    (trim_limbs(move q), rem)
+}
+
+priv fn mul_small_mag(a: [u32], m: u64) -> Vec<u32> {
+    if a.len() == 0 || m == 0 {
+        return []
+    }
+    let out = Vec.with_capacity<u32>(a.len() + 1)
+    let carry: u64 = 0
+    for i in 0..a.len() {
+        let cur = a[i].to_u64() * m + carry
+        out.push((cur % LIMB_BASE).to_u32())
+        carry = cur / LIMB_BASE
+    }
+    if carry > 0 {
+        out.push(carry.to_u32())
+    }
+    out
+}
+
+/// Non-negative long division: returns (quotient, remainder) where a = q * b + r and 0 <= r < b.
+priv fn div_rem_mag(a: [u32], b: [u32]) -> (Vec<u32>, Vec<u32>) {
+    if cmp_mag(a, b) is .Less {
+        let r: Vec<u32> = []
+        for x in a {
+            r.push(x)
+        }
+        return ([], r)
+    }
+    if b.len() == 1 {
+        let (q, rem) = div_rem_small(a, b[0].to_u64())
+        let rv: Vec<u32> = if rem == 0 { [] } else { [rem.to_u32()] }
+        return (q, rv)
+    }
+    // Knuth-style long division with binary search for each quotient limb (simple, exact, fast).
+    let q = Vec.filled<u32>(a.len(), 0)
+    let rem: Vec<u32> = []
+    let i = a.len()
+    while i > 0 {
+        i = i - 1
+        // rem = rem * LIMB_BASE + a[i]
+        if rem.len() == 0 {
+            if a[i] != 0 {
+                rem.push(a[i])
+            }
+        } else {
+            let next = Vec.with_capacity<u32>(rem.len() + 1)
+            next.push(a[i])
+            for x in rem {
+                next.push(x)
+            }
+            rem = next
+        }
+        if cmp_mag(rem.view_of(), b) is .Less {
+            q[i] = 0
+        } else {
+            let lo: u64 = 1
+            let hi: u64 = LIMB_BASE - 1
+            while lo < hi {
+                let mid = lo + (hi - lo + 1) / 2
+                let prod = mul_small_mag(b, mid)
+                if cmp_mag(prod.view_of(), rem.view_of()) is .Greater {
+                    hi = mid - 1
+                } else {
+                    lo = mid
+                }
+            }
+            q[i] = lo.to_u32()
+            let prod = mul_small_mag(b, lo)
+            rem = sub_mag(rem.view_of(), prod.view_of())
+        }
+    }
+    (trim_limbs(move q), trim_limbs(move rem))
+}
+
+impl std.Eq for BigInt {
+    pub fn eq(a: BigInt, b: BigInt) -> bool {
+        if a.neg != b.neg || a.limbs.len() != b.limbs.len() {
+            return false
+        }
+        for i in 0..a.limbs.len() {
+            if a.limbs[i] != b.limbs[i] {
+                return false
+            }
+        }
+        true
+    }
+}
+
+impl std.Ord for BigInt {
+    pub fn cmp(a: BigInt, b: BigInt) -> Ordering {
+        if a.neg != b.neg {
+            return if a.neg { .Less } else { .Greater }
+        }
+        let c = cmp_mag(a.limbs.view_of(), b.limbs.view_of())
+        if a.neg {
+            match c {
+                .Less => .Greater,
+                .Equal => .Equal,
+                .Greater => .Less,
+            }
+        } else {
+            c
+        }
+    }
+    pub fn unordered(v: BigInt) -> bool {
+        let _ = v
+        false
+    }
+}
+
+impl std.Hash for BigInt {
+    pub fn hash(x: BigInt) -> u64 {
+        let h: u64 = if x.neg { 14695981039346656037 } else { 1099511628211 }
+        for limb in x.limbs {
+            h = std.hash.wymix(h, limb.to_u64())
+        }
+        std.hash.mix64(h)
+    }
+}
+
+pub fn BigInt.add(a: BigInt, b: BigInt) -> BigInt {
+    if a.neg == b.neg {
+        return make_bigint(a.neg, add_mag(a.limbs.view_of(), b.limbs.view_of()))
+    }
+    match cmp_mag(a.limbs.view_of(), b.limbs.view_of()) {
+        .Equal => BigInt.zero(),
+        .Greater => make_bigint(a.neg, sub_mag(a.limbs.view_of(), b.limbs.view_of())),
+        .Less => make_bigint(b.neg, sub_mag(b.limbs.view_of(), a.limbs.view_of())),
+    }
+}
+
+pub fn BigInt.sub(a: BigInt, b: BigInt) -> BigInt {
+    a.add(b.neg())
+}
+
+pub fn BigInt.mul(a: BigInt, b: BigInt) -> BigInt {
+    if a.is_zero() || b.is_zero() {
+        return BigInt.zero()
+    }
+    make_bigint(a.neg != b.neg, mul_mag(a.limbs.view_of(), b.limbs.view_of()))
+}
+
+/// Truncated division with remainder: a = q * b + r, sign of r matches a.
+pub fn BigInt.div_rem(a: BigInt, b: BigInt) -> (BigInt, BigInt) fails { Undefined } {
+    if b.is_zero() {
+        fail .DivisionByZero
+    }
+    if a.is_zero() {
+        return (BigInt.zero(), BigInt.zero())
+    }
+    let (qm, rm) = div_rem_mag(a.limbs.view_of(), b.limbs.view_of())
+    (make_bigint(a.neg != b.neg, move qm), make_bigint(a.neg, move rm))
+}
+
+pub fn BigInt.div(a: BigInt, b: BigInt) -> BigInt fails { Undefined } {
+    let (q, _) = a.div_rem(b)?
+    q
+}
+
+pub fn BigInt.rem(a: BigInt, b: BigInt) -> BigInt fails { Undefined } {
+    let (_, r) = a.div_rem(b)?
+    r
+}
+
+/// Floor division (toward -infinity) for b > 0.
+pub fn BigInt.div_floor_pos(a: BigInt, b: BigInt) -> BigInt fails { Undefined } {
+    if !b.is_pos() {
+        fail .OutOfDomain
+    }
+    let (q, r) = a.div_rem(b)?
+    if a.neg && !r.is_zero() {
+        q.sub(BigInt.one())
+    } else {
+        q
+    }
+}
+
+/// Non-negative GCD of |a| and |b|.
+pub fn BigInt.gcd(a: BigInt, b: BigInt) -> BigInt {
+    let x = a.abs()
+    let y = b.abs()
+    while !y.is_zero() {
+        let (_, r) = div_rem_mag(x.limbs.view_of(), y.limbs.view_of())
+        x = y
+        y = make_bigint(false, move r)
+    }
+    x
+}
+
+pub fn BigInt.pow(x: BigInt, exp: u64) -> BigInt {
+    let res = BigInt.one()
+    let base = x.clone()
+    let e = exp
+    while e > 0 {
+        if e % 2 == 1 {
+            res = res.mul(base)
+        }
+        e = e / 2
+        if e > 0 {
+            base = base.mul(base)
+        }
+    }
+    res
+}
+
+pub fn BigInt.pow10(exp: u64) -> BigInt {
+    BigInt.from_u64(10).pow(exp)
+}
+
+/// Small remainder modulo d (0 < d < LIMB_BASE) on |x|.
+pub fn BigInt.abs_rem_u64(x: BigInt, d: u64) -> u64 {
+    let (_, rem) = div_rem_small(x.limbs.view_of(), d)
+    rem
+}
+
+/// Divide |x| by small d (0 < d < LIMB_BASE), preserving sign.
+pub fn BigInt.div_u64(x: BigInt, d: u64) -> BigInt {
+    let (q, _) = div_rem_small(x.limbs.view_of(), d)
+    make_bigint(x.neg, move q)
+}
+
+pub fn BigInt.to_str(x: BigInt) -> str {
+    if x.is_zero() {
+        return "0"
+    }
+    let b = std.bytes.Bytes.new()
+    if x.neg {
+        b.push_byte('-')
+    }
+    let top = x.limbs.len() - 1
+    b.push_u64(x.limbs[top].to_u64())
+    let i = top
+    while i > 0 {
+        i = i - 1
+        let v = x.limbs[i].to_u64()
+        // Pad to 9 digits
+        let div: u64 = 100000000
+        while div > 0 {
+            let dig = (v / div) % 10
+            let zero: u8 = '0'
+            b.push_byte(zero + dig.to_u8())
+            div = div / 10
+        }
+    }
+    b.to_str() ?? "0"
+}
+
+impl std.Show for BigInt {
+    pub fn show(x: BigInt, mut s: str) {
+        s.push(x.to_str())
+    }
+}
+
+pub fn BigInt.parse(s: str) -> Option<BigInt> {
+    if s.len() == 0 {
+        return .None
+    }
+    let neg = false
+    let start: u64 = 0
+    if s.byte(0) == '-' {
+        neg = true
+        start = 1
+    }
+    if start >= s.len() {
+        return .None
+    }
+    let acc = BigInt.zero()
+    let ten = BigInt.from_u64(10)
+    let zero: u8 = '0'
+    for i in start..s.len() {
+        let ch = s.byte(i)
+        if ch < '0' || ch > '9' {
+            return .None
+        }
+        let d = (ch - zero).to_u64()
+        acc = acc.mul(ten).add(BigInt.from_u64(d))
+    }
+    if neg {
+        .Some(acc.neg())
+    } else {
+        .Some(acc)
+    }
+}

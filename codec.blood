@@ -1,0 +1,1412 @@
+namespace quantity
+
+/// Grouping of integer digits: by three (1,234,567) or Indian (12,34,567: three then two).
+@derive(Copy, Eq, Hash, Show)
+pub enum Grouping {
+    Thousands,
+    Indian,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Position {
+    After,
+    Before,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Negative {
+    Minus,
+    Parentheses,
+}
+
+@derive(Eq)
+pub struct PreferredUnit {
+    pub kind_key: str,
+    pub symbol: str,
+}
+
+@derive(Eq)
+pub enum UnitChoice {
+    AsIs,
+    Base,
+    Compact,
+    Preferred(Vec<PreferredUnit>),
+}
+
+/// Decimals beyond precision on reading: keep, reject, or round.
+@derive(Copy, Eq, Hash, Show)
+pub enum Excess {
+    Keep,
+    Reject,
+    Round,
+}
+
+/// Rounding precision for formatting and reading.
+@derive(Copy, Eq)
+pub struct Precision {
+    pub scale: u64,
+    pub mode: RoundingMode,
+    pub minimum: Option<u64> = .None,
+}
+
+@derive(Eq)
+pub struct KindPrecision {
+    pub kind_key: str,
+    pub precision: Precision,
+}
+
+/// What a codec reads beyond what it writes.
+@derive(Copy, Eq)
+pub struct Reading {
+    pub excess_decimals: Excess = .Keep,
+    pub scientific: bool = true,
+    pub times_ten: bool = true,
+    pub plus: bool = true,
+    pub unicode_minus: bool = true,
+    pub bare_fraction: bool = true,
+    pub trailing_point: bool = false,
+    pub leading_zeros: bool = true,
+    pub extra_space: bool = true,
+    pub attached_unit: bool = true,
+    pub lookalikes: bool = true,
+    pub ungrouped: bool = true,
+    pub unitless: bool = true,
+    pub unit_before: bool = true,
+    pub parentheses: bool = false,
+    pub any_case: bool = false,
+    pub compound: bool = false,
+    pub fractions: bool = false,
+    pub space_product: bool = false,
+    pub maximum_exponent: u64 = 1000,
+    pub maximum_length: u64 = 1000,
+}
+
+pub fn Reading.lenient() -> Reading {
+    Reading {}
+}
+
+pub fn Reading.strict() -> Reading {
+    Reading {
+        excess_decimals: .Reject,
+        scientific: false,
+        times_ten: false,
+        plus: false,
+        unicode_minus: false,
+        bare_fraction: false,
+        trailing_point: false,
+        leading_zeros: false,
+        extra_space: false,
+        attached_unit: false,
+        lookalikes: false,
+        ungrouped: false,
+        unitless: true,
+        unit_before: false,
+        parentheses: false,
+        any_case: false,
+        compound: false,
+        fractions: false,
+        space_product: false,
+        maximum_exponent: 1000,
+        maximum_length: 1000,
+    }
+}
+
+pub const NBSP: u32 = 0x00A0
+pub const NNBSP: u32 = 0x202F
+pub const THIN_SPACE: u32 = 0x2009
+pub const RIGHT_SINGLE_QUOTE: u32 = 0x2019
+pub const UNICODE_MINUS: u32 = 0x2212
+pub const EN_DASH: u32 = 0x2013
+pub const MULT_SIGN: u32 = 0x00D7
+pub const MID_DOT: u32 = 0x00B7
+
+priv fn is_space_mark(c: u32) -> bool {
+    c == 0x20 || c == NBSP || c == NNBSP || c == THIN_SPACE
+}
+
+priv fn is_group_mark(c: u32) -> bool {
+    is_space_mark(c) || c == '.' || c == ',' || c == '\'' || c == RIGHT_SINGLE_QUOTE
+}
+
+priv fn is_space_c(c: u32) -> bool {
+    c == 0x09 || is_space_mark(c)
+}
+
+priv fn is_valid_unit_space(s: str) -> bool {
+    s == "" || s == " " || s == "\u{00A0}" || s == "\u{202F}"
+}
+
+priv fn is_ascii_digit_u32(c: u32) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn push_codepoint(mut b: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 {
+        b.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        b.push_byte((0xC0 | (cp >> 6)).to_u8())
+        b.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        b.push_byte((0xE0 | (cp >> 12)).to_u8())
+        b.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        b.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        b.push_byte((0xF0 | (cp >> 18)).to_u8())
+        b.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        b.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        b.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+priv fn str_to_cps(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let cp: u32 = c
+        out.push(cp)
+    }
+    out
+}
+
+priv fn cps_to_str(cps: [u32]) -> str {
+    let b = std.bytes.Bytes.new()
+    for cp in cps {
+        push_codepoint(mut b, cp)
+    }
+    b.to_str() ?? ""
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 'A' && ch <= 'Z' {
+            b.push_byte(ch + 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.to_str() ?? s.clone()
+}
+
+/// A notation: marks, grouping, layout, precision, unit choice, reading options.
+@derive(Eq)
+pub struct Notation {
+    pub decimal: u32 = '.',
+    pub group: Option<u32> = .None,
+    pub grouping: Grouping = .Thousands,
+    pub space: str = " ",
+    pub position: Position = .After,
+    pub negative: Negative = .Minus,
+    pub precision: Option<Precision> = .None,
+    pub precision_by: Vec<KindPrecision> = [],
+    pub unit: UnitChoice = .AsIs,
+    pub fractions: bool = false,
+    pub read: Reading = Reading.lenient(),
+}
+
+pub fn Notation.default() -> Notation {
+    Notation {}
+}
+
+/// 1,234,567.5
+pub fn Notation.en() -> Notation {
+    Notation { group: .Some(',') }
+}
+
+/// 1 234 567,5 (narrow no-break space)
+pub fn Notation.fr() -> Notation {
+    Notation { decimal: ',', group: .Some(NNBSP) }
+}
+
+/// 1.234.567,5
+pub fn Notation.de() -> Notation {
+    Notation { decimal: ',', group: .Some('.') }
+}
+
+/// 1'234'567.5
+pub fn Notation.ch() -> Notation {
+    Notation { group: .Some('\'') }
+}
+
+/// 1 234 567.5 (thin space, as recommended by SI)
+pub fn Notation.si() -> Notation {
+    Notation { group: .Some(THIN_SPACE) }
+}
+
+/// 12,34,567.5 (Indian grouping)
+pub fn Notation.india() -> Notation {
+    Notation { group: .Some(','), grouping: .Indian }
+}
+
+pub fn Notation.precision_for(n: Notation, k: Kind) -> Option<Precision> {
+    let kp = k.print()
+    for entry in n.precision_by {
+        if entry.kind_key == kp {
+            return .Some(entry.precision)
+        }
+    }
+    n.precision
+}
+
+pub fn same_notation(a: Notation, b: Notation) -> bool {
+    a == b
+}
+
+/// A codec: a vocabulary and a notation.
+@derive(Eq)
+pub struct Codec {
+    pub vocabulary: Vocabulary,
+    pub style: Notation,
+}
+
+priv fn case_collision(v: Vocabulary) -> Option<str> {
+    for i in 0..v.jargon.len() {
+        let a = v.jargon[i].symbol
+        let al = ascii_lower_str(a)
+        for j in 0..v.jargon.len() {
+            if i != j {
+                let b = v.jargon[j].symbol
+                if a != b && al == ascii_lower_str(b) {
+                    return .Some(a.clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn check_precision(p: Precision) -> () fails { Error } {
+    if p.minimum is .Some(m) {
+        if m > p.scale {
+            fail Error.new("Invalid Codec: the minimum number of decimals $m must be at most ${p.scale}")
+        }
+    }
+}
+
+/// Construct a checked Codec.
+pub fn Codec.new(move vocabulary: Vocabulary, move style: Notation) -> Codec fails { Error } {
+    if style.decimal != '.' && style.decimal != ',' {
+        fail Error.new("Invalid Codec: invalid decimal separator")
+    }
+    if style.group is .Some(g) {
+        if !is_group_mark(g) {
+            fail Error.new("Invalid Codec: invalid group separator")
+        }
+        if g == style.decimal {
+            fail Error.new("Invalid Codec: the group and decimal separators are the same")
+        }
+    }
+    if !is_valid_unit_space(style.space) {
+        fail Error.new("Invalid Codec: invalid space")
+    }
+    if style.precision is .Some(p) {
+        check_precision(p)?
+    }
+    for kp in style.precision_by {
+        if kp.kind_key != "1" {
+            match Kind.parse(kp.kind_key) {
+                .Some(k) => {
+                    if k.print() != kp.kind_key {
+                        fail Error.new("Invalid Codec: invalid dimension ${kp.kind_key} in precision")
+                    }
+                },
+                .None => fail Error.new("Invalid Codec: invalid dimension ${kp.kind_key} in precision"),
+            }
+        }
+        check_precision(kp.precision)?
+    }
+    if style.unit is .Preferred(syms) {
+        for pref in syms {
+            match vocabulary.unit(pref.symbol) {
+                .None => fail Error.new("Invalid Codec: unknown unit ${pref.symbol}"),
+                .Some(u) => {
+                    if u.kind.print() != pref.kind_key {
+                        fail Error.new("Invalid Codec: ${pref.symbol} is not a unit of ${pref.kind_key}")
+                    }
+                },
+            }
+        }
+    }
+    if style.read.any_case {
+        if case_collision(vocabulary) is .Some(c) {
+            fail Error.new("Invalid Codec: units are read in any case, but $c differs from another only by case")
+        }
+    }
+    Codec { vocabulary, style }
+}
+
+// ============================================================================
+// Digit grouping and plain formatting
+// ============================================================================
+
+priv fn group_digits(g: u32, grouping: Grouping, digits: str) -> Vec<u32> {
+    let n = digits.len()
+    let rev: Vec<u32> = []
+    let size: u64 = 3
+    let next_size: u64 = match grouping {
+        .Thousands => 3,
+        .Indian => 2,
+    }
+    let count: u64 = 0
+    let cur_size = size
+    let i = n
+    while i > 0 {
+        i = i - 1
+        if count == cur_size {
+            rev.push(g)
+            count = 0
+            cur_size = next_size
+        }
+        rev.push(digits.byte(i).to_u32())
+        count = count + 1
+    }
+    let out = Vec.with_capacity<u32>(rev.len())
+    let j = rev.len()
+    while j > 0 {
+        j = j - 1
+        out.push(rev[j])
+    }
+    out
+}
+
+/// Format non-negative m / 10^e using decimal mark, optional group mark, and grouping style.
+pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e: u64) -> str {
+    let neg = m.is_neg()
+    let a = m.abs()
+    let p10 = BigInt.pow10(e)
+    let (q, rem) = a.div_rem(p10) ?? (BigInt.zero(), BigInt.zero())
+    let int_digits = q.to_str()
+    let out = std.bytes.Bytes.new()
+    if neg {
+        out.push_byte('-')
+    }
+    match grp {
+        .None => out.push_str(int_digits),
+        .Some(g) => {
+            let grouped = group_digits(g, grouping, int_digits)
+            for cp in grouped {
+                push_codepoint(mut out, cp)
+            }
+        },
+    }
+    if e > 0 {
+        push_codepoint(mut out, dec)
+        let frac_digits = rem.to_str()
+        if frac_digits.len() < e {
+            let pad = e - frac_digits.len()
+            for _ in 0..pad {
+                out.push_byte('0')
+            }
+        }
+        out.push_str(frac_digits)
+    }
+    out.to_str() ?? "0"
+}
+
+/// Drop trailing zeros from m / 10^e while more than `minimum` decimals remain.
+pub fn drop_zeros(minimum: u64, m: BigInt, e: u64) -> (BigInt, u64) {
+    let cur_m = m.clone()
+    let cur_e = e
+    while cur_e > minimum && cur_m.abs_rem_u64(10) == 0 {
+        cur_m = cur_m.div_u64(10)
+        cur_e = cur_e - 1
+    }
+    (cur_m, cur_e)
+}
+
+// ============================================================================
+// Writing
+// ============================================================================
+
+/// First symbol naming a unit in a vocabulary, preferring non-base-name symbols first.
+pub fn token_of(v: Vocabulary, u: Unit) -> Option<str> {
+    let syms = v.symbols_of(u)
+    for s in syms {
+        if !v.bases.contains(s) {
+            return .Some(s.clone())
+        }
+    }
+    if syms.len() > 0 {
+        .Some(syms[0].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn resolve_unit(v: Vocabulary, u: Unit, compiled_tokens: Option<Map<Unit, str>>) -> (Unit, Option<str>) fails { Error } {
+    let tok_opt: Option<str> = match compiled_tokens {
+        .Some(m) => {
+            match m.get_cloned(u) {
+                .Some(s) => .Some(s),
+                .None => token_of(v, u),
+            }
+        },
+        .None => token_of(v, u),
+    }
+    if tok_opt is .Some(t) {
+        return (u.clone(), .Some(t))
+    }
+    let b = Unit.base(u.kind.clone())
+    let btok_opt: Option<str> = match compiled_tokens {
+        .Some(m) => {
+            match m.get_cloned(b) {
+                .Some(s) => .Some(s),
+                .None => token_of(v, b),
+            }
+        },
+        .None => token_of(v, b),
+    }
+    if btok_opt is .Some(t) {
+        return (b, .Some(t))
+    }
+    if u.kind.is_one() {
+        return (b, .None)
+    }
+    let all_bases = for e in u.kind.entries {
+        if v.unit(e.name) != .Some(Unit.base(Kind.base(e.name))) {
+            break false
+        }
+    } else {
+        true
+    }
+    if all_bases {
+        return (b, .Some(u.kind.print()))
+    }
+    fail Error.new("the vocabulary cannot write the unit ${u.print()}")
+}
+
+/// Compact unit: among vocabulary units differing from the kind's base unit by a power of ten,
+/// the largest keeping |amount| >= 1, else the smallest.
+pub fn compact_unit(v: Vocabulary, x: Quantity) -> Option<Unit> {
+    let mag = x.value().abs()
+    let best: Option<Unit> = .None
+    let smallest: Option<Unit> = .None
+    for entry in v.jargon {
+        let u = entry.unit
+        if u.kind == x.unit.kind {
+            if exact_log(10, u.factor).is_some() {
+                if u.factor <= mag {
+                    match best {
+                        .Some(b) => {
+                            if b.factor < u.factor {
+                                best = .Some(u.clone())
+                            }
+                        },
+                        .None => {
+                            best = .Some(u.clone())
+                        },
+                    }
+                }
+                match smallest {
+                    .Some(s) => {
+                        if u.factor < s.factor {
+                            smallest = .Some(u.clone())
+                        }
+                    },
+                    .None => {
+                        smallest = .Some(u.clone())
+                    },
+                }
+            }
+        }
+    }
+    match best {
+        .Some(b) => .Some(b),
+        .None => smallest,
+    }
+}
+
+priv fn amount_form(x: Quantity, u: Unit, prec: Option<Precision>) -> (BigInt, u64) fails { Error } {
+    let q = x.value().div(u.factor) ?? Rat.zero()
+    match prec {
+        .None => {
+            match decimal_form(q) {
+                .Some(f) => f,
+                .None => fail Error.new("${x.amount.to_str()} ${x.unit.print()} has no finite decimal in ${u.print()}: give a precision to round it"),
+            }
+        },
+        .Some(p) => {
+            let m = round_rat(q.mul(Rat.pow10(p.scale.to_i64())), p.mode)
+            let min_d = p.minimum ?? p.scale
+            drop_zeros(min_d, m, p.scale)
+        },
+    }
+}
+
+priv fn encode_with(c: Codec, x: Quantity, compiled_tokens: Option<Map<Unit, str>>) -> str fails { Error } {
+    let v = c.vocabulary
+    let n = c.style
+    let (u, token) = match n.unit {
+        .AsIs => resolve_unit(v, x.unit, compiled_tokens)?,
+        .Base => resolve_unit(v, Unit.base(x.unit.kind.clone()), compiled_tokens)?,
+        .Compact => {
+            let cu = compact_unit(v, x) ?? Unit.base(x.unit.kind.clone())
+            resolve_unit(v, cu, compiled_tokens)?
+        },
+        .Preferred(syms) => {
+            let kp = x.unit.kind.print()
+            let chosen: Option<(Unit, Option<str>)> = .None
+            for pref in syms {
+                if pref.kind_key == kp {
+                    if v.unit(pref.symbol) is .Some(pu) {
+                        if pu.kind == x.unit.kind {
+                            chosen = .Some((pu, .Some(pref.symbol.clone())))
+                            break
+                        }
+                    }
+                }
+            }
+            match chosen {
+                .Some(pair) => pair,
+                .None => resolve_unit(v, x.unit, compiled_tokens)?,
+            }
+        },
+    }
+    let q = x.value().div(u.factor) ?? Rat.zero()
+    let prec = n.precision_for(u.kind)
+    let df = decimal_form(q)
+    let (neg, mag) = if prec.is_none() && df.is_none() {
+        if n.fractions {
+            (q.num.is_neg(), "${q.num.abs().to_str()}/${q.den.to_str()}")
+        } else {
+            fail Error.new("${x.amount.to_str()} ${x.unit.print()} has no finite decimal in ${u.print()}: give a precision to round it, or write fractions")
+        }
+    } else {
+        let (m, e) = amount_form(x, u, prec)?
+        (m.is_neg(), write_plain(n.decimal, n.group, n.grouping, m.abs(), e))
+    }
+    let before = n.position == .Before
+    if token is .Some(t) {
+        if before && n.space.len() == 0 && t.len() > 0 {
+            let last = t.byte(t.len() - 1)
+            if last >= '0' && last <= '9' {
+                fail Error.new("the unit $t ends with a digit: it cannot be written before the amount without a space")
+            }
+        }
+    }
+    let text = match token {
+        .None => mag,
+        .Some(t) => if before { "${t}${n.space}${mag}" } else { "${mag}${n.space}${t}" },
+    }
+    if neg {
+        if n.negative == .Parentheses {
+            "(${text})"
+        } else {
+            "-${text}"
+        }
+    } else {
+        text
+    }
+}
+
+/// Write a quantity as text using the codec.
+pub fn Codec.encode(c: Codec, x: Quantity) -> str fails { Error } {
+    encode_with(c, x, .None)?
+}
+
+// ============================================================================
+// Reading
+// ============================================================================
+
+priv fn trim_cps(cps: [u32]) -> Vec<u32> {
+    let lo: u64 = 0
+    while lo < cps.len() && is_space_c(cps[lo]) {
+        lo = lo + 1
+    }
+    let hi = cps.len()
+    while hi > lo && is_space_c(cps[hi - 1]) {
+        hi = hi - 1
+    }
+    let out = Vec.with_capacity<u32>(hi - lo)
+    for i in lo..hi {
+        out.push(cps[i])
+    }
+    out
+}
+
+priv fn slice_cps(cps: [u32], lo: u64, hi: u64) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(if hi > lo { hi - lo } else { 0 })
+    for i in lo..hi {
+        out.push(cps[i])
+    }
+    out
+}
+
+priv fn is_group_char(n: Notation, ch: u32) -> bool {
+    match n.group {
+        .Some(g) => {
+            if g == ch {
+                return true
+            }
+            if n.read.lookalikes {
+                if is_space_mark(g) && is_space_mark(ch) {
+                    return true
+                }
+                if (g == '\'' || g == RIGHT_SINGLE_QUOTE) && (ch == '\'' || ch == RIGHT_SINGLE_QUOTE) {
+                    return true
+                }
+            }
+            false
+        },
+        .None => false,
+    }
+}
+
+priv fn digits_val_cps(cps: [u32]) -> BigInt {
+    let acc = BigInt.zero()
+    let ten = BigInt.from_u64(10)
+    let zero: u32 = '0'
+    for c in cps {
+        let d = (c - zero).to_u64()
+        acc = acc.mul(ten).add(BigInt.from_u64(d))
+    }
+    acc
+}
+
+priv fn all_digits_cps(cps: [u32]) -> bool {
+    for c in cps {
+        if !is_ascii_digit_u32(c) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn split_cps(cps: [u32], sep: u32) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    let cur: Vec<u32> = []
+    for c in cps {
+        if c == sep {
+            out.push(cur)
+            cur = []
+        } else {
+            cur.push(c)
+        }
+    }
+    out.push(cur)
+    out
+}
+
+priv fn groups_ok(grouping: Grouping, parts: [Vec<u32>]) -> bool {
+    if parts.len() <= 1 {
+        return true
+    }
+    let first_len = parts[0].len()
+    match grouping {
+        .Thousands => {
+            if first_len < 1 || first_len > 3 {
+                return false
+            }
+            for i in 1..parts.len() {
+                if parts[i].len() != 3 {
+                    return false
+                }
+            }
+            true
+        },
+        .Indian => {
+            if first_len < 1 || first_len > 2 {
+                return false
+            }
+            let last = parts.len() - 1
+            for i in 1..last {
+                if parts[i].len() != 2 {
+                    return false
+                }
+            }
+            parts[last].len() == 3
+        },
+    }
+}
+
+priv fn scan_number(n: Notation, cps: [u32]) -> (Vec<u32>, Vec<u32>) {
+    let i: u64 = 0
+    while i < cps.len() {
+        let c = cps[i]
+        let is_grp_before_dig = is_group_char(n, c) && (i + 1 < cps.len()) && is_ascii_digit_u32(cps[i + 1])
+        if is_ascii_digit_u32(c) || c == n.decimal || is_grp_before_dig {
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    (slice_cps(cps, 0, i), slice_cps(cps, i, cps.len()))
+}
+
+priv fn signed_digits(plus: bool, cps: [u32]) -> Option<(i64, Vec<u32>)> {
+    if cps.len() == 0 {
+        return .None
+    }
+    let neg = false
+    let start: u64 = 0
+    if cps[0] == '-' {
+        neg = true
+        start = 1
+    } else if cps[0] == '+' {
+        if !plus {
+            return .None
+        }
+        start = 1
+    }
+    let i = start
+    while i < cps.len() && is_ascii_digit_u32(cps[i]) {
+        i = i + 1
+    }
+    if i == start {
+        return .None
+    }
+    let val = digits_val_cps(slice_cps(cps, start, i).view_of())
+    let signed = if neg { val.neg() } else { move val }
+    let iv = signed.to_i64()?
+    .Some((iv, slice_cps(cps, i, cps.len())))
+}
+
+priv fn super_digit_val(c: u32) -> Option<u64> {
+    match c {
+        0x2070 => .Some(0),
+        0x00B9 => .Some(1),
+        0x00B2 => .Some(2),
+        0x00B3 => .Some(3),
+        0x2074 => .Some(4),
+        0x2075 => .Some(5),
+        0x2076 => .Some(6),
+        0x2077 => .Some(7),
+        0x2078 => .Some(8),
+        0x2079 => .Some(9),
+        _ => .None,
+    }
+}
+
+priv fn scan_superscript(cps: [u32]) -> Option<(i64, Vec<u32>)> {
+    if cps.len() == 0 {
+        return .None
+    }
+    let neg = false
+    let start: u64 = 0
+    if cps[0] == 0x207B {
+        neg = true
+        start = 1
+    }
+    let i = start
+    let acc: i64 = 0
+    while i < cps.len() {
+        if super_digit_val(cps[i]) is .Some(d) {
+            acc = acc * 10 + d.to_i64()
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if i == start {
+        return .None
+    }
+    let val = if neg { -acc } else { acc }
+    .Some((val, slice_cps(cps, i, cps.len())))
+}
+
+priv fn drop_leading_spaces(cps: [u32]) -> Vec<u32> {
+    let i: u64 = 0
+    while i < cps.len() && is_space_c(cps[i]) {
+        i = i + 1
+    }
+    slice_cps(cps, i, cps.len())
+}
+
+priv fn scan_exponent(r: Reading, cps: [u32]) -> (Option<i64>, Vec<u32>) {
+    if cps.len() > 0 && (cps[0] == 'e' || cps[0] == 'E') && r.scientific {
+        if signed_digits(r.plus, slice_cps(cps, 1, cps.len()).view_of()) is .Some(pair) {
+            return (.Some(pair.0), pair.1)
+        }
+    }
+    if !r.times_ten {
+        return (.None, slice_cps(cps, 0, cps.len()))
+    }
+    let s1 = if r.extra_space { drop_leading_spaces(cps) } else { slice_cps(cps, 0, cps.len()) }
+    if s1.len() > 0 && (s1[0] == MULT_SIGN || s1[0] == MID_DOT || s1[0] == '*') {
+        let rest1 = slice_cps(s1.view_of(), 1, s1.len())
+        let s2 = if r.extra_space { drop_leading_spaces(rest1.view_of()) } else { rest1 }
+        if s2.len() >= 2 && s2[0] == '1' && s2[1] == '0' {
+            if s2.len() >= 3 && s2[2] == '^' {
+                if signed_digits(r.plus, slice_cps(s2.view_of(), 3, s2.len()).view_of()) is .Some(pair) {
+                    return (.Some(pair.0), pair.1)
+                }
+            } else {
+                if scan_superscript(slice_cps(s2.view_of(), 2, s2.len()).view_of()) is .Some(pair) {
+                    return (.Some(pair.0), pair.1)
+                }
+            }
+        }
+    }
+    (.None, slice_cps(cps, 0, cps.len()))
+}
+
+priv fn vulgar_fraction(c: u32) -> Option<(u64, u64)> {
+    match c {
+        0x00BD => .Some((1, 2)), // ½
+        0x2153 => .Some((1, 3)), // ⅓
+        0x2154 => .Some((2, 3)), // ⅔
+        0x00BC => .Some((1, 4)), // ¼
+        0x00BE => .Some((3, 4)), // ¾
+        0x2155 => .Some((1, 5)), // ⅕
+        0x2156 => .Some((2, 5)), // ⅖
+        0x2157 => .Some((3, 5)), // ⅗
+        0x2158 => .Some((4, 5)), // ⅘
+        0x2159 => .Some((1, 6)), // ⅙
+        0x215A => .Some((5, 6)), // ⅚
+        0x2150 => .Some((1, 7)), // ⅐
+        0x215B => .Some((1, 8)), // ⅛
+        0x215C => .Some((3, 8)), // ⅜
+        0x215D => .Some((5, 8)), // ⅝
+        0x215E => .Some((7, 8)), // ⅞
+        0x2151 => .Some((1, 9)), // ⅑
+        0x2152 => .Some((1, 10)), // ⅒
+        _ => .None,
+    }
+}
+
+priv fn read_fraction(cps: [u32]) -> Option<(BigInt, BigInt, Vec<u32>)> {
+    let w_end: u64 = 0
+    while w_end < cps.len() && is_ascii_digit_u32(cps[w_end]) {
+        w_end = w_end + 1
+    }
+    if w_end >= cps.len() {
+        return .None
+    }
+    let whole = if w_end == 0 { BigInt.zero() } else { digits_val_cps(slice_cps(cps, 0, w_end).view_of()) }
+    let c = cps[w_end]
+    if vulgar_fraction(c) is .Some(pair) {
+        let tail = slice_cps(cps, w_end + 1, cps.len())
+        if tail.len() > 0 && (is_ascii_digit_u32(tail[0]) || tail[0] == '/') {
+            return .None
+        }
+        let num = whole.mul(BigInt.from_u64(pair.1)).add(BigInt.from_u64(pair.0))
+        return .Some((num, BigInt.from_u64(pair.1), tail))
+    }
+    // n/d or whole space n/d
+    let num_start: u64 = 0
+    let num_end: u64 = 0
+    let slash_pos: u64 = 0
+    let has_whole = false
+    if c == '/' {
+        num_start = 0
+        num_end = w_end
+        slash_pos = w_end
+    } else if is_space_c(c) && w_end > 0 {
+        has_whole = true
+        let ns = w_end + 1
+        let ne = ns
+        while ne < cps.len() && is_ascii_digit_u32(cps[ne]) {
+            ne = ne + 1
+        }
+        if ne >= cps.len() || cps[ne] != '/' {
+            return .None
+        }
+        num_start = ns
+        num_end = ne
+        slash_pos = ne
+    } else {
+        return .None
+    }
+    if num_end == num_start {
+        return .None
+    }
+    let d_start = slash_pos + 1
+    let d_end = d_start
+    while d_end < cps.len() && is_ascii_digit_u32(cps[d_end]) {
+        d_end = d_end + 1
+    }
+    if d_end == d_start {
+        return .None
+    }
+    let tail = slice_cps(cps, d_end, cps.len())
+    if tail.len() > 0 && (is_ascii_digit_u32(tail[0]) || tail[0] == '/') {
+        return .None
+    }
+    let num_val = digits_val_cps(slice_cps(cps, num_start, num_end).view_of())
+    let den_val = digits_val_cps(slice_cps(cps, d_start, d_end).view_of())
+    if !den_val.is_pos() {
+        return .None
+    }
+    let total_num = if has_whole { whole.mul(den_val).add(num_val) } else { num_val }
+    .Some((total_num, den_val, tail))
+}
+
+priv fn read_number(n: Notation, num: [u32]) -> Rat fails { Error } {
+    let r = n.read
+    let dec_pos: Option<u64> = .None
+    for i in 0..num.len() {
+        if num[i] == n.decimal {
+            dec_pos = .Some(i)
+            break
+        }
+    }
+    let ip = match dec_pos {
+        .Some(p) => slice_cps(num, 0, p),
+        .None => slice_cps(num, 0, num.len()),
+    }
+    let fp: Option<Vec<u32>> = match dec_pos {
+        .Some(p) => .Some(slice_cps(num, p + 1, num.len())),
+        .None => .None,
+    }
+    let has_group = for c in ip {
+        if is_group_char(n, c) {
+            break true
+        }
+    } else {
+        false
+    }
+    if has_group {
+        let g = n.group ?? ','
+        let norm_ip = Vec.with_capacity<u32>(ip.len())
+        for c in ip {
+            norm_ip.push(if is_group_char(n, c) { g } else { c })
+        }
+        let parts = split_cps(norm_ip.view_of(), g)
+        if !groups_ok(n.grouping, parts.view_of()) {
+            fail Error.new("digits not in groups")
+        }
+        ip = norm_ip
+    } else if n.group.is_some() && !r.ungrouped && ip.len() > 3 {
+        fail Error.new("digits not in groups")
+    }
+    if ip.len() == 0 {
+        if fp.is_some() && r.bare_fraction {
+            ip = ['0']
+        } else {
+            fail Error.new("no amount")
+        }
+    }
+    if fp is .Some(f) {
+        if f.len() == 0 {
+            if r.trailing_point {
+                fp = .None
+            } else {
+                fail Error.new("a decimal point with no decimals")
+            }
+        }
+    }
+    let ds: Vec<u32> = []
+    for c in ip {
+        if is_ascii_digit_u32(c) {
+            ds.push(c)
+        } else if n.group is .Some(g) {
+            if c != g {
+                fail Error.new("an invalid amount")
+            }
+        } else {
+            fail Error.new("an invalid amount")
+        }
+    }
+    if ds.len() == 0 {
+        fail Error.new("an invalid amount")
+    }
+    if !r.leading_zeros && ds.len() > 1 && ds[0] == '0' {
+        fail Error.new("leading zeros")
+    }
+    let int_val = digits_val_cps(ds.view_of())
+    match fp {
+        .None => Rat.from_bigint(move int_val),
+        .Some(f) => {
+            if f.len() == 0 || !all_digits_cps(f.view_of()) {
+                fail Error.new("an invalid amount")
+            }
+            let frac_val = digits_val_cps(f.view_of())
+            let flen = f.len()
+            let total_num = int_val.mul(BigInt.pow10(flen)).add(frac_val)
+            Rat.new(move total_num, BigInt.pow10(flen)) ?? Rat.zero()
+        },
+    }
+}
+
+priv fn read_unit_text(v: Vocabulary, any_case: bool, space_product: bool, t: str) -> Option<Unit> {
+    let norm = if space_product {
+        let cps = str_to_cps(t)
+        let norm_cps = Vec.with_capacity<u32>(cps.len())
+        for c in cps {
+            norm_cps.push(if is_space_c(c) { ' ' } else { c })
+        }
+        let parts = split_cps(norm_cps.view_of(), ' ')
+        let words: Vec<str> = []
+        for p in parts {
+            if p.len() > 0 {
+                words.push(cps_to_str(p.view_of()))
+            }
+        }
+        std.text.join(words, "·")
+    } else {
+        t.clone()
+    }
+    if any_case {
+        let lower_jargon = Vec.with_capacity<JargonEntry>(v.jargon.len())
+        for e in v.jargon {
+            lower_jargon.push(JargonEntry { symbol: ascii_lower_str(e.symbol), unit: e.unit.clone() })
+        }
+        let lower_bases = Vec.with_capacity<str>(v.bases.len())
+        for b in v.bases {
+            lower_bases.push(ascii_lower_str(b))
+        }
+        Unit.parse(lower_jargon.view_of(), lower_bases.view_of(), ascii_lower_str(norm))
+    } else {
+        v.parse_unit(norm)
+    }
+}
+
+priv fn lookup_unit(
+    v: Vocabulary,
+    any_case: bool,
+    space_product: bool,
+    compiled_units: Option<Map<str, Unit>>,
+    t: str,
+) -> Option<Unit> {
+    if compiled_units is .Some(m) {
+        let key = if any_case { ascii_lower_str(t) } else { t.clone() }
+        if m.get_cloned(key) is .Some(u) {
+            return .Some(u)
+        }
+    }
+    read_unit_text(v, any_case, space_product, t)
+}
+
+priv fn with_decimals(val: Rat, u: Unit, n: Notation) -> Rat fails { Error } {
+    match n.precision_for(u.kind) {
+        .None => val,
+        .Some(p) => {
+            match decimal_form(val) {
+                .Some(pair) => {
+                    if pair.1 <= p.scale {
+                        val
+                    } else {
+                        match n.read.excess_decimals {
+                            .Keep => val,
+                            .Reject => fail Error.new("more than ${p.scale} decimals"),
+                            .Round => {
+                                let m = round_rat(val.mul(Rat.pow10(p.scale.to_i64())), p.mode)
+                                Rat.new(move m, BigInt.pow10(p.scale)) ?? Rat.zero()
+                            },
+                        }
+                    }
+                },
+                .None => val,
+            }
+        },
+    }
+}
+
+priv fn abs_i64_to_u64(x: i64) -> u64 {
+    if x < 0 { (-x).to_u64() } else { x.to_u64() }
+}
+
+priv fn decode_inner(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>) -> Quantity fails { Error } {
+    let n = c.style
+    let r = n.read
+    let v = c.vocabulary
+    let raw_cps = str_to_cps(text)
+    if raw_cps.len() > r.maximum_length {
+        fail Error.new("longer than ${r.maximum_length} characters")
+    }
+    let cs = Vec.with_capacity<u32>(raw_cps.len())
+    for ch in raw_cps {
+        let mapped: u32 = if r.unicode_minus && ch == UNICODE_MINUS {
+            '-'
+        } else if r.lookalikes && ch == EN_DASH {
+            '-'
+        } else {
+            ch
+        }
+        cs.push(mapped)
+    }
+    if r.extra_space {
+        cs = trim_cps(cs.view_of())
+    }
+    let neg = false
+    if (r.parentheses || n.negative == .Parentheses) && cs.len() >= 2 && cs[0] == '(' && cs[cs.len() - 1] == ')' {
+        neg = true
+        cs = slice_cps(cs.view_of(), 1, cs.len() - 1)
+        if r.extra_space {
+            cs = trim_cps(cs.view_of())
+        }
+    }
+    if cs.len() > 0 && cs[0] == '-' {
+        if neg {
+            fail Error.new("a sign inside parentheses")
+        }
+        neg = true
+        cs = slice_cps(cs.view_of(), 1, cs.len())
+    } else if cs.len() > 0 && cs[0] == '+' {
+        if neg || !r.plus {
+            fail Error.new("a plus sign")
+        }
+        cs = slice_cps(cs.view_of(), 1, cs.len())
+    }
+    let largest: u64 = 0
+    for e in v.jargon {
+        let fl = abs_i64_to_u64(floor_log(10, e.unit.factor) ?? 0)
+        if fl > largest {
+            largest = fl
+        }
+    }
+    let max_unit_exp = if r.maximum_exponent > largest { r.maximum_exponent } else { largest }
+    // Fractions: 1/60 h, 1 1/2 h, ½ h
+    if r.fractions || n.fractions {
+        if read_fraction(cs.view_of()) is .Some(frac) {
+            let num = frac.0
+            let den = frac.1
+            let ut = trim_cps(frac.2.view_of())
+            let u = if ut.len() == 0 {
+                if r.unitless {
+                    Unit.one()
+                } else {
+                    fail Error.new("no unit")
+                }
+            } else {
+                let ut_str = cps_to_str(ut.view_of())
+                let .Some(found) = lookup_unit(v, r.any_case, r.space_product, compiled_units, ut_str) else {
+                    fail Error.new("unknown unit $ut_str")
+                }
+                let uexp = abs_i64_to_u64(floor_log(10, found.factor) ?? 0)
+                if uexp > max_unit_exp {
+                    fail Error.new("the unit's power of ten exceeds the maximum of $max_unit_exp")
+                }
+                found
+            }
+            let w_factor = u.factor.div(Rat.from_bigint(move den)) ?? u.factor.clone()
+            let w = Unit { kind: u.kind, factor: w_factor }
+            let amt = if neg { num.neg() } else { move num }
+            return Quantity.make(Decimal.from_bigint(move amt), move w)
+        }
+    }
+    let space_cps = str_to_cps(n.space)
+    let unit_text: Vec<u32> = []
+    let before = (r.unit_before || n.position == .Before) && cs.len() > 0 && !is_ascii_digit_u32(cs[0]) && cs[0] != n.decimal
+    if before {
+        let tok_end: u64 = 0
+        while tok_end < cs.len() && !is_space_c(cs[tok_end]) && !is_ascii_digit_u32(cs[tok_end]) && cs[tok_end] != n.decimal {
+            tok_end = tok_end + 1
+        }
+        unit_text = slice_cps(cs.view_of(), 0, tok_end)
+        let gap_end = tok_end
+        while gap_end < cs.len() && is_space_c(cs[gap_end]) {
+            gap_end = gap_end + 1
+        }
+        let gap = slice_cps(cs.view_of(), tok_end, gap_end)
+        cs = slice_cps(cs.view_of(), gap_end, cs.len())
+        let gap_ok = r.extra_space || gap == space_cps || (gap.len() == 0 && r.attached_unit)
+        if !gap_ok {
+            fail Error.new("a space that is not the codec's")
+        }
+    }
+    let (num_cps, rest1) = scan_number(n, cs.view_of())
+    let (expo, rest2) = scan_exponent(r, rest1.view_of())
+    if before {
+        let rem = if r.extra_space { trim_cps(rest2.view_of()) } else { rest2 }
+        if rem.len() > 0 {
+            fail Error.new("text after the amount")
+        }
+    } else {
+        let gap_end: u64 = 0
+        while gap_end < rest2.len() && is_space_c(rest2[gap_end]) {
+            gap_end = gap_end + 1
+        }
+        let gap = slice_cps(rest2.view_of(), 0, gap_end)
+        let after_gap = slice_cps(rest2.view_of(), gap_end, rest2.len())
+        if after_gap.len() > 0 {
+            let gap_ok = r.extra_space || gap == space_cps || (gap.len() == 0 && r.attached_unit)
+            if !gap_ok {
+                fail Error.new("a space that is not the codec's")
+            }
+            if gap.len() == 0 && !r.attached_unit && n.space.len() > 0 {
+                fail Error.new("a unit attached to the amount")
+            }
+        }
+        unit_text = if r.extra_space { trim_cps(after_gap.view_of()) } else { after_gap }
+    }
+    let val = read_number(n, num_cps.view_of())?
+    if expo is .Some(x) {
+        if abs_i64_to_u64(x) > r.maximum_exponent {
+            fail Error.new("the exponent $x exceeds the maximum of ${r.maximum_exponent}")
+        }
+        val = val.mul(Rat.pow10(x))
+    }
+    // Compound amounts: "1 km 200 m"
+    let raw_words = split_cps(unit_text.view_of(), ' ')
+    let words: Vec<Vec<u32>> = []
+    for w in raw_words {
+        if w.len() > 0 {
+            words.push(w.clone())
+        }
+    }
+    let first_unit: Vec<u32> = if r.compound && words.len() > 1 {
+        words[0].clone()
+    } else {
+        unit_text
+    }
+    let u = if first_unit.len() == 0 {
+        if r.unitless {
+            Unit.one()
+        } else {
+            fail Error.new("no unit")
+        }
+    } else {
+        let u_str = cps_to_str(first_unit.view_of())
+        let .Some(found) = lookup_unit(v, r.any_case, r.space_product, compiled_units, u_str) else {
+            fail Error.new("unknown unit $u_str")
+        }
+        let uexp = abs_i64_to_u64(floor_log(10, found.factor) ?? 0)
+        if uexp > max_unit_exp {
+            fail Error.new("the unit's power of ten exceeds the maximum of $max_unit_exp")
+        }
+        found
+    }
+    let total = val.mul(u.factor)
+    let last_unit = u.clone()
+    if r.compound && words.len() > 1 {
+        let idx: u64 = 1
+        while idx < words.len() {
+            if idx + 1 >= words.len() {
+                fail Error.new("a compound amount without its unit")
+            }
+            let x_val = read_number(n, words[idx].view_of())?
+            let b_str = cps_to_str(words[idx + 1].view_of())
+            let .Some(w) = lookup_unit(v, r.any_case, r.space_product, compiled_units, b_str) else {
+                fail Error.new("unknown unit $b_str")
+            }
+            if w.kind != u.kind {
+                fail Error.new("compound units of different dimensions")
+            }
+            if !(w.factor < last_unit.factor) {
+                fail Error.new("compound units not decreasing")
+            }
+            total = total.add(x_val.mul(w.factor))
+            last_unit = w
+            idx = idx + 2
+        }
+    }
+    let amount = total.div(u.factor) ?? Rat.zero()
+    let signed_amount = if neg { amount.neg() } else { move amount }
+    let final_amount = with_decimals(signed_amount, u, n)?
+    if is_decimal(final_amount) {
+        Quantity.make(Decimal { val: final_amount }, move u)
+    } else {
+        fail Error.new("an amount with no finite decimal")
+    }
+}
+
+priv fn decode_with(c: Codec, text: str, compiled_units: Option<Map<str, Unit>>) -> Quantity fails { Error } {
+    try {
+        decode_inner(c, text, compiled_units)?
+    } catch {
+        Error { message } => fail Error.new("Invalid Quantity: $message in \"$text\"")
+    }
+}
+
+/// Read a quantity from text using the codec.
+pub fn Codec.decode(c: Codec, text: str) -> Quantity fails { Error } {
+    decode_with(c, text, .None)?
+}
+
+/// Read a quantity and verify it has kind `k`.
+pub fn Codec.decode_as(c: Codec, k: Kind, text: str) -> Quantity fails { Error } {
+    let q = c.decode(text)?
+    if q.unit.kind == k {
+        q
+    } else {
+        fail Error.new("Invalid Quantity: a ${q.unit.kind.print()}, not a ${k.print()} in \"$text\"")
+    }
+}
+
+/// A compiled codec: symbols and unit tokens indexed once in hash maps.
+pub struct Compiled {
+    pub codec: Codec,
+    pub units: Map<str, Unit>,
+    pub tokens: Map<Unit, str>,
+}
+
+pub fn Codec.compile(c: Codec) -> Compiled {
+    let v = c.vocabulary
+    let units = Map.new<str, Unit>()
+    let tokens = Map.new<Unit, str>()
+    for e in v.jargon {
+        let key = if c.style.read.any_case { ascii_lower_str(e.symbol) } else { e.symbol.clone() }
+        if !units.contains(key) {
+            units.insert(key, e.unit.clone())
+        }
+        if !tokens.contains(e.unit) {
+            if token_of(v, e.unit) is .Some(t) {
+                tokens.insert(e.unit.clone(), t)
+            }
+        }
+    }
+    Compiled { codec: c.clone(), units, tokens }
+}
+
+pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
+    encode_with(c.codec, x, .Some(c.tokens.clone()))?
+}
+
+pub fn Compiled.decode(c: Compiled, text: str) -> Quantity fails { Error } {
+    decode_with(c.codec, text, .Some(c.units.clone()))?
+}
+
+// ============================================================================
+// Encoders, Decoders, Pairing, Merging
+// ============================================================================
+
+@derive(Eq)
+pub struct Encoder {
+    pub vocabulary: Vocabulary,
+    pub style: Notation,
+}
+
+@derive(Eq)
+pub struct Decoder {
+    pub vocabulary: Vocabulary,
+    pub style: Notation,
+}
+
+@derive(Eq)
+pub struct Paired {
+    pub encoder: Encoder,
+    pub decoder: Decoder,
+}
+
+priv fn same_marks(a: Notation, b: Notation) -> bool {
+    a.decimal == b.decimal &&
+        a.group == b.group &&
+        a.grouping == b.grouping &&
+        a.space == b.space &&
+        a.position == b.position &&
+        a.negative == b.negative
+}
+
+/// Pair an encoder with a decoder: refused unless they share marks/layout and the decoder reads every symbol
+/// the encoder writes as the same unit.
+pub fn pair(e: Encoder, d: Decoder) -> Paired fails { Error } {
+    if !same_marks(e.style, d.style) {
+        fail Error.new("Invalid Codec: the encoder and decoder write different marks")
+    }
+    for entry in e.vocabulary.jargon {
+        if d.vocabulary.unit(entry.symbol) != .Some(entry.unit.clone()) {
+            fail Error.new("Invalid Codec: the decoder does not read every unit the encoder writes")
+        }
+    }
+    Paired { encoder: e.clone(), decoder: d.clone() }
+}
+
+pub fn Paired.encode(p: Paired, x: Quantity) -> str fails { Error } {
+    let c = Codec { vocabulary: p.encoder.vocabulary.clone(), style: p.encoder.style.clone() }
+    c.encode(x)?
+}
+
+pub fn Paired.decode(p: Paired, text: str) -> Quantity fails { Error } {
+    let c = Codec { vocabulary: p.decoder.vocabulary.clone(), style: p.decoder.style.clone() }
+    c.decode(text)?
+}
+
+/// Merge two codecs: refused when their notations differ or a symbol names two different units.
+pub fn Codec.merge(a: Codec, b: Codec) -> Codec fails { Error } {
+    if a.style != b.style {
+        fail Error.new("Invalid Codec: merging codecs with different notations")
+    }
+    let v = a.vocabulary.merge(b.vocabulary)?
+    Codec { vocabulary: v, style: a.style.clone() }
+}
