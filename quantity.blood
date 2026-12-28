@@ -209,6 +209,18 @@ pub fn Quantity.add(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
     Quantity.of_value(move c, x.value().add(y.value()))?
 }
 
+/// In-place exact addition: avoids cloning Unit and returning a 192-byte Quantity when units match.
+pub fn Quantity.add_assign(mut x: Quantity, y: Quantity) fails { Undefined } {
+    if x.unit == y.unit {
+        x.amount.val = x.amount.val.add(y.amount.val)
+        return
+    }
+    let c = common_unit(x.unit, y.unit)?
+    let res = Quantity.of_value(move c, x.value().add(y.value()))?
+    x.unit = res.unit
+    x.amount = res.amount
+}
+
 /// Exact negation.
 pub fn Quantity.neg(x: Quantity) -> Quantity {
     Quantity { unit: x.unit.clone(), amount: x.amount.neg() }
@@ -221,6 +233,23 @@ pub fn Quantity.sub(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
     }
     let c = common_unit(x.unit, y.unit)?
     Quantity.of_value(move c, x.value().sub(y.value()))?
+}
+
+/// In-place exact subtraction: avoids cloning Unit when units match.
+pub fn Quantity.sub_assign(mut x: Quantity, y: Quantity) fails { Undefined } {
+    if x.unit == y.unit {
+        x.amount.val = x.amount.val.sub(y.amount.val)
+        return
+    }
+    let c = common_unit(x.unit, y.unit)?
+    let res = Quantity.of_value(move c, x.value().sub(y.value()))?
+    x.unit = res.unit
+    x.amount = res.amount
+}
+
+/// In-place exact integer scaling: avoids cloning Unit.
+pub fn Quantity.times_i64_assign(mut x: Quantity, n: i64) {
+    x.amount.val = x.amount.val.mul(Rat.from_i64(n))
 }
 
 pub fn Quantity.abs(x: Quantity) -> Quantity {

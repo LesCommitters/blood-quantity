@@ -346,13 +346,13 @@ pub fn strip25(d: BigInt) -> (u64, u64, BigInt) {
         let rem_len = d.limbs.len() - z
         if rem_len <= 2 {
             let mag: i64 = d.limbs[z].to_i64() + (if rem_len == 2 { d.limbs[z + 1].to_i64() * 1000000000 } else { 0 })
-            BigInt.from_i64(if d.neg { -mag } else { mag })
+            BigInt.from_i64(if d.small < 0 { -mag } else { mag })
         } else {
             let rest_limbs = Vec.with_capacity<u32>(rem_len)
             for i in z..d.limbs.len() {
                 rest_limbs.push(d.limbs[i])
             }
-            BigInt { small: 0, neg: d.neg, limbs: rest_limbs }
+            BigInt { small: d.small, limbs: rest_limbs }
         }
     } else {
         d.clone()

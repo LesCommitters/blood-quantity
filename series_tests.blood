@@ -1,0 +1,76 @@
+namespace quantity
+
+test "series basic sum min max mean" {
+    let eur = Unit.base(Kind.base("EUR"))
+    let s = QuantitySeries.with_capacity(eur.clone(), -2, 4)
+    s.push_mantissa(12550) // 125.50 EUR
+    s.push_mantissa(1999)  // 19.99 EUR
+    s.push_mantissa(451)   // 4.51 EUR
+    s.push_mantissa(5000)  // 50.00 EUR
+
+    assert s.len() == 4
+    let total = s.sum()
+    assert total.amount.to_str() == "200"
+    assert total.unit == eur
+
+    let mn = s.min() ?? Quantity.zero(eur.clone())
+    let mx = s.max() ?? Quantity.zero(eur.clone())
+    assert mn.amount.to_str() == "4.51"
+    assert mx.amount.to_str() == "125.5"
+
+    let avg = (try s.mean_rounded(2, .HalfEven)).ok() ?? Quantity.zero(eur.clone())
+    assert avg.amount.to_str() == "50"
+}
+
+test "series overflow exact sum and dot" {
+    let m = Unit.base(Kind.base("m"))
+    let s = QuantitySeries.new(m.clone(), 0)
+    // Push values whose sum exceeds i64.MAX (3 * 5*10^18 = 1.5*10^19 > 9.22*10^18)
+    s.push_mantissa(5000000000000000000)
+    s.push_mantissa(5000000000000000000)
+    s.push_mantissa(5000000000000000000)
+    let total = s.sum()
+    assert total.amount.to_str() == "15000000000000000000"
+
+    let weights: Vec<i64> = [2, 3, 4]
+    let dot = (try s.dot_i64(weights.view_of())).ok() ?? Quantity.zero(m.clone())
+    assert dot.amount.to_str() == "45000000000000000000"
+}
+
+test "series add sub scale convert and push" {
+    let km = Unit { kind: Kind.base("m"), factor: Rat.from_i64(1000) }
+    let m = Unit.base(Kind.base("m"))
+
+    let a = QuantitySeries.new(km.clone(), -3) // 0.001 km = 1 m
+    a.push_mantissa(1500) // 1.500 km
+    a.push(Quantity.make(Decimal.from_i64(2500), m.clone()))? // 2500 m -> 2.500 km
+
+    let b = QuantitySeries.new(km.clone(), -3)
+    b.push_mantissa(500)  // 0.500 km
+    b.push_mantissa(1500) // 1.500 km
+
+    let added = a.add_series(b)?
+    assert added.sum().amount.to_str() == "6"
+
+    let subbed = a.sub_series(b)?
+    assert subbed.sum().amount.to_str() == "2"
+
+    let in_m = added.convert(m, 0)?
+    assert in_m.sum().amount.to_str() == "6000"
+    assert (in_m.get(0) ?? Quantity.zero(m.clone())) == Quantity.make(Decimal.from_i64(2000), m.clone())
+
+    in_m.scale_i64_in_place(3)?
+    assert in_m.sum().amount.to_str() == "18000"
+}
+
+test "quantity in-place assign ops" {
+    let eur = Unit.base(Kind.base("EUR"))
+    let acc = Quantity.make(Decimal.make_i64(1000, -2), eur.clone())
+    let item = Quantity.make(Decimal.make_i64(250, -2), eur.clone())
+    acc.add_assign(item)?
+    assert acc.amount.to_str() == "12.5"
+    acc.times_i64_assign(4)
+    assert acc.amount.to_str() == "50"
+    acc.sub_assign(item)?
+    assert acc.amount.to_str() == "47.5"
+}

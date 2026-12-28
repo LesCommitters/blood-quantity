@@ -442,8 +442,8 @@ priv fn u64_to_stack_buf(v: u64) -> ([u8; 24], u64) {
 }
 
 /// Format non-negative m / 10^e using decimal mark, optional group mark, and grouping style.
-/// Fast u64 + stack-buffer [u8; 24] + 2-digit lookup table path (single output buffer allocation).
-pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e: u64) -> str {
+/// Append plain decimal representation directly into an existing Bytes buffer (zero extra string allocations).
+priv fn push_plain_to_bytes(mut out: std.bytes.Bytes, dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e: u64) {
     if m.limbs.len() == 0 && e <= 17 {
         let neg = m.small < 0
         let a: u64 = (if neg { -m.small } else { m.small }).to_u64()
@@ -453,7 +453,6 @@ pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e:
         let rem = a % p10
         let (int_buf, int_start) = u64_to_stack_buf(q)
         let n = 24 - int_start
-        let out = std.bytes.Bytes.new()
         if neg {
             out.push_byte('-')
         }
@@ -493,14 +492,13 @@ pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e:
             }
             for i in frac_start..24 { out.push_byte(frac_buf[i]) }
         }
-        return out.to_str() ?? "0"
+        return
     }
     let neg = m.is_neg()
     let a = m.abs()
     let p10 = BigInt.pow10(e)
     let (q, rem) = a.div_rem(p10) ?? (BigInt.zero(), BigInt.zero())
     let int_digits = q.to_str()
-    let out = std.bytes.Bytes.new()
     if neg {
         out.push_byte('-')
     }
@@ -524,6 +522,12 @@ pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e:
         }
         out.push_str(frac_digits)
     }
+}
+
+/// Fast u64 + stack-buffer [u8; 24] + 2-digit lookup table path (single output buffer allocation).
+pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    push_plain_to_bytes(mut out, dec, grp, grouping, m, e)
     out.to_str() ?? "0"
 }
 
@@ -2751,9 +2755,45 @@ pub fn Codec.compile(c: Codec) -> Compiled {
     Compiled { codec: c.clone(), units, tokens, compact_ladders }
 }
 
+/// Single-buffer encoder helper: writes sign, magnitude, space, and token directly into ONE Bytes allocation.
+priv fn format_quantity_single_buf(n: Notation, df: (BigInt, u64), tok: str) -> str {
+    let neg = df.0.is_neg()
+    let out = std.bytes.Bytes.new()
+    if neg {
+        if n.negative == .Parentheses {
+            out.push_byte('(')
+        } else {
+            out.push_byte('-')
+        }
+    }
+    if n.position == .Before {
+        out.push_str(tok)
+        out.push_str(n.space)
+        push_plain_to_bytes(mut out, n.decimal, n.group, n.grouping, df.0.abs(), df.1)
+    } else {
+        push_plain_to_bytes(mut out, n.decimal, n.group, n.grouping, df.0.abs(), df.1)
+        out.push_str(n.space)
+        out.push_str(tok)
+    }
+    if neg && n.negative == .Parentheses {
+        out.push_byte(')')
+    }
+    out.to_str() ?? ""
+}
+
 pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
-    // Fast path for Compiled .Compact on untagged quantities with borrowed pre-sorted ladder (ZERO ladder clone!)
     let n = c.codec.style
+    // Single-buffer O(1) fast path for Compiled .AsIs when precision is None
+    if n.unit is .AsIs {
+        if n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
+            if (try c.tokens.get(x.unit)) is .Ok(tok) {
+                if decimal_form(x.amount.val) is .Some(df) {
+                    return format_quantity_single_buf(n, df, tok)
+                }
+            }
+        }
+    }
+    // Single-buffer fast path for Compiled .Compact on untagged quantities with borrowed pre-sorted ladder
     if n.unit is .Compact {
         if x.unit.kind_tag.is_none() && n.precision.is_none() && n.precision_by.len() == 0 && n.read.unitless {
             if (try c.compact_ladders.get(x.unit.kind)) is .Ok(ladder) {
@@ -2793,14 +2833,7 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
                         xv.div(u.factor) ?? Rat.zero()
                     }
                     if decimal_form(q) is .Some(df) {
-                        let neg = df.0.is_neg()
-                        let mag_str = write_plain(n.decimal, n.group, n.grouping, df.0.abs(), df.1)
-                        let text = if n.position == .Before { "${tok}${n.space}${mag_str}" } else { "${mag_str}${n.space}${tok}" }
-                        return if neg {
-                            if n.negative == .Parentheses { "(${text})" } else { "-${text}" }
-                        } else {
-                            text
-                        }
+                        return format_quantity_single_buf(n, df, tok)
                     }
                 }
             }

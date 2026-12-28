@@ -7,11 +7,12 @@ priv const SMALL_MUL_LIMIT: i64 = 3000000000 // 3 * 10^9, so a * b < 9 * 10^18 <
 
 /// Arbitrary-precision signed integer with zero-allocation inline small-int representation.
 /// Invariant:
-/// - Small mode (`limbs.len() == 0`): value is `small` with `-10^18 < small < 10^18`, `neg = false`.
-/// - Big mode (`limbs.len() >= 3`): value is `(-1)^neg * sum(limbs[i] * 10^(9i))` (>= 10^18), `small = 0`, no trailing zero limbs.
+/// - Small mode (`limbs.len() == 0`): value is `small` with `-10^18 < small < 10^18`.
+/// - Big mode (`limbs.len() >= 3`): value is `sign * sum(limbs[i] * 10^(9i))` (>= 10^18),
+///   `small = -1` if negative and `small = 0` if positive, no trailing zero limbs.
+/// Compact 32-byte layout (i64 + Vec<u32>).
 pub struct BigInt {
     pub small: i64,
-    pub neg: bool,
     pub limbs: Vec<u32>,
 }
 
@@ -23,7 +24,7 @@ priv fn trim_limbs(move limbs: Vec<u32>) -> Vec<u32> {
 }
 
 priv fn make_small(v: i64) -> BigInt {
-    BigInt { small: v, neg: false, limbs: [] }
+    BigInt { small: v, limbs: [] }
 }
 
 priv fn make_bigint(neg: bool, move limbs: Vec<u32>) -> BigInt {
@@ -35,7 +36,7 @@ priv fn make_bigint(neg: bool, move limbs: Vec<u32>) -> BigInt {
         let mag: i64 = clean[0].to_i64() + (if clean.len() == 2 { clean[1].to_i64() * LIMB_BASE.to_i64() } else { 0 })
         return make_small(if neg { -mag } else { mag })
     }
-    BigInt { small: 0, neg, limbs: clean }
+    BigInt { small: if neg { -1 } else { 0 }, limbs: clean }
 }
 
 priv fn small_to_limbs(v: i64) -> Vec<u32> {
@@ -67,7 +68,7 @@ pub fn BigInt.from_u64(n: u64) -> BigInt {
         limbs.push((v % LIMB_BASE).to_u32())
         v = v / LIMB_BASE
     }
-    BigInt { small: 0, neg: false, limbs }
+    BigInt { small: 0, limbs }
 }
 
 pub fn BigInt.from_i64(n: i64) -> BigInt {
@@ -81,10 +82,10 @@ pub fn BigInt.from_i64(n: i64) -> BigInt {
     if n == std.i64.MIN {
         let mag = (std.i64.MAX.to_u64()) + 1
         let b = BigInt.from_u64(mag)
-        return BigInt { small: 0, neg: true, limbs: b.limbs }
+        return BigInt { small: -1, limbs: b.limbs }
     }
     let b = BigInt.from_u64((-n).to_u64())
-    BigInt { small: 0, neg: true, limbs: b.limbs }
+    BigInt { small: -1, limbs: b.limbs }
 }
 
 pub fn BigInt.is_zero(x: BigInt) -> bool {
@@ -92,11 +93,11 @@ pub fn BigInt.is_zero(x: BigInt) -> bool {
 }
 
 pub fn BigInt.is_neg(x: BigInt) -> bool {
-    if x.limbs.len() == 0 { x.small < 0 } else { x.neg }
+    x.small < 0
 }
 
 pub fn BigInt.is_pos(x: BigInt) -> bool {
-    if x.limbs.len() == 0 { x.small > 0 } else { !x.neg }
+    if x.limbs.len() == 0 { x.small > 0 } else { x.small == 0 }
 }
 
 pub fn BigInt.is_one(x: BigInt) -> bool {
@@ -107,7 +108,7 @@ pub fn BigInt.neg(x: BigInt) -> BigInt {
     if x.limbs.len() == 0 {
         make_small(-x.small)
     } else {
-        BigInt { small: 0, neg: !x.neg, limbs: x.limbs.clone() }
+        BigInt { small: if x.small < 0 { 0 } else { -1 }, limbs: x.limbs.clone() }
     }
 }
 
@@ -115,7 +116,7 @@ pub fn BigInt.abs(x: BigInt) -> BigInt {
     if x.limbs.len() == 0 {
         make_small(if x.small < 0 { -x.small } else { x.small })
     } else {
-        BigInt { small: 0, neg: false, limbs: x.limbs.clone() }
+        BigInt { small: 0, limbs: x.limbs.clone() }
     }
 }
 
@@ -145,7 +146,7 @@ pub fn BigInt.to_i64(x: BigInt) -> Option<i64> {
         }
         acc = acc + d
     }
-    if x.neg {
+    if x.small < 0 {
         let max_neg = std.i64.MAX.to_u64() + 1
         if acc > max_neg {
             return .None
@@ -166,7 +167,7 @@ pub fn BigInt.to_u64(x: BigInt) -> Option<u64> {
     if x.limbs.len() == 0 {
         return if x.small < 0 { .None } else { .Some(x.small.to_u64()) }
     }
-    if x.neg {
+    if x.small < 0 {
         return .None
     }
     let acc: u64 = 0
@@ -532,10 +533,7 @@ priv fn div_rem_mag(a: [u32], b: [u32]) -> (Vec<u32>, Vec<u32>) {
 
 impl std.Eq for BigInt {
     pub fn eq(a: BigInt, b: BigInt) -> bool {
-        if a.limbs.len() == 0 && b.limbs.len() == 0 {
-            return a.small == b.small
-        }
-        if a.neg != b.neg || a.limbs.len() != b.limbs.len() {
+        if a.small != b.small || a.limbs.len() != b.limbs.len() {
             return false
         }
         for i in 0..a.limbs.len() {
@@ -586,7 +584,7 @@ impl std.Hash for BigInt {
         if x.limbs.len() == 0 {
             return std.hash.mix64(x.small.to_u64())
         }
-        let h: u64 = if x.neg { 14695981039346656037 } else { 1099511628211 }
+        let h: u64 = if x.small < 0 { 14695981039346656037 } else { 1099511628211 }
         for limb in x.limbs {
             h = std.hash.wymix(h, limb.to_u64())
         }
@@ -891,7 +889,7 @@ pub fn BigInt.pow10(exp: u64) -> BigInt {
         limbs.push(0)
     }
     limbs.push(top)
-    BigInt { small: 0, neg: false, limbs }
+    BigInt { small: 0, limbs }
 }
 
 /// Small remainder modulo d (0 < d < LIMB_BASE) on |x| (zero allocations; O(1) for small or d | 10^9).
@@ -918,7 +916,64 @@ pub fn BigInt.div_u64(x: BigInt, d: u64) -> BigInt {
         return make_small(x.small / d.to_i64())
     }
     let (q, _) = div_rem_small(x.limbs.view_of(), d)
-    make_bigint(x.neg, move q)
+    make_bigint(x.small < 0, move q)
+}
+
+priv const BIG_DIGITS2: str = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+
+priv fn push_u64_fast(mut b: std.bytes.Bytes, v: u64) {
+    if v < 10 {
+        b.push_byte('0' + v.to_u8())
+        return
+    }
+    if v < 100 {
+        let idx = v * 2
+        b.push_byte(BIG_DIGITS2.byte(idx))
+        b.push_byte(BIG_DIGITS2.byte(idx + 1))
+        return
+    }
+    let buf: [u8; 20] = [0; 20]
+    let pos: u64 = 20
+    let n = v
+    while n >= 100 {
+        let rem = (n % 100) * 2
+        n = n / 100
+        pos = pos - 2
+        buf[pos] = BIG_DIGITS2.byte(rem)
+        buf[pos + 1] = BIG_DIGITS2.byte(rem + 1)
+    }
+    if n < 10 {
+        pos = pos - 1
+        buf[pos] = '0' + n.to_u8()
+    } else {
+        let idx = n * 2
+        pos = pos - 2
+        buf[pos] = BIG_DIGITS2.byte(idx)
+        buf[pos + 1] = BIG_DIGITS2.byte(idx + 1)
+    }
+    for i in pos..20 {
+        b.push_byte(buf[i])
+    }
+}
+
+priv fn push_9_digits_padded(mut b: std.bytes.Bytes, v: u64) {
+    let p0 = v / 100000000
+    let r0 = v - p0 * 100000000
+    let p1 = (r0 / 1000000) * 2
+    let r1 = r0 % 1000000
+    let p2 = (r1 / 10000) * 2
+    let r2 = r1 % 10000
+    let p3 = (r2 / 100) * 2
+    let p4 = (r2 % 100) * 2
+    b.push_byte('0' + p0.to_u8())
+    b.push_byte(BIG_DIGITS2.byte(p1))
+    b.push_byte(BIG_DIGITS2.byte(p1 + 1))
+    b.push_byte(BIG_DIGITS2.byte(p2))
+    b.push_byte(BIG_DIGITS2.byte(p2 + 1))
+    b.push_byte(BIG_DIGITS2.byte(p3))
+    b.push_byte(BIG_DIGITS2.byte(p3 + 1))
+    b.push_byte(BIG_DIGITS2.byte(p4))
+    b.push_byte(BIG_DIGITS2.byte(p4 + 1))
 }
 
 pub fn BigInt.to_str(x: BigInt) -> str {
@@ -929,30 +984,22 @@ pub fn BigInt.to_str(x: BigInt) -> str {
         let b = std.bytes.Bytes.new()
         if x.small < 0 {
             b.push_byte('-')
-            b.push_u64((-x.small).to_u64())
+            push_u64_fast(mut b, (-x.small).to_u64())
         } else {
-            b.push_u64(x.small.to_u64())
+            push_u64_fast(mut b, x.small.to_u64())
         }
         return b.to_str() ?? "0"
     }
     let b = std.bytes.Bytes.new()
-    if x.neg {
+    if x.small < 0 {
         b.push_byte('-')
     }
     let top = x.limbs.len() - 1
-    b.push_u64(x.limbs[top].to_u64())
+    push_u64_fast(mut b, x.limbs[top].to_u64())
     let i = top
     while i > 0 {
         i = i - 1
-        let v = x.limbs[i].to_u64()
-        // Pad to 9 digits
-        let div: u64 = 100000000
-        while div > 0 {
-            let dig = (v / div) % 10
-            let zero: u8 = '0'
-            b.push_byte(zero + dig.to_u8())
-            div = div / 10
-        }
+        push_9_digits_padded(mut b, x.limbs[i].to_u64())
     }
     b.to_str() ?? "0"
 }
@@ -961,6 +1008,23 @@ impl std.Show for BigInt {
     pub fn show(x: BigInt, mut s: str) {
         s.push(x.to_str())
     }
+}
+
+/// SWAR (SIMD-Within-A-Register) 8-digit ASCII decimal parser (Lemire's pyramidal multiply-shift).
+/// Assumes all 8 bytes at s[off..off+8] are validated ASCII digits '0'..'9'.
+priv fn parse_8_digits_swar(s: str, off: u64) -> u64 {
+    let w: u64 = (s.byte(off).to_u64())
+        | (s.byte(off + 1).to_u64() << 8)
+        | (s.byte(off + 2).to_u64() << 16)
+        | (s.byte(off + 3).to_u64() << 24)
+        | (s.byte(off + 4).to_u64() << 32)
+        | (s.byte(off + 5).to_u64() << 40)
+        | (s.byte(off + 6).to_u64() << 48)
+        | (s.byte(off + 7).to_u64() << 56)
+    let v = w - 0x3030303030303030u64
+    let v2 = ((v & 0x00FF00FF00FF00FFu64) * 10) + ((v >> 8) & 0x00FF00FF00FF00FFu64)
+    let v3 = ((v2 & 0x0000FFFF0000FFFFu64) * 100) + ((v2 >> 16) & 0x0000FFFF0000FFFFu64)
+    ((v3 & 0x00000000FFFFFFFFu64) * 10000) + (v3 >> 32)
 }
 
 pub fn BigInt.parse(s: str) -> Option<BigInt> {
@@ -992,22 +1056,34 @@ pub fn BigInt.parse(s: str) -> Option<BigInt> {
     let n = s.len() - start
     // Zero-alloc inline small-int fast path for <= 18 digits (< 10^18)
     if n <= 18 {
-        let acc: i64 = 0
-        for i in start..s.len() {
-            acc = acc * 10 + (s.byte(i) - zero).to_i64()
+        let acc: u64 = 0
+        let pos = start
+        while pos + 8 <= s.len() {
+            acc = acc * 100000000 + parse_8_digits_swar(s, pos)
+            pos = pos + 8
         }
-        return .Some(make_small(if neg { -acc } else { acc }))
+        while pos < s.len() {
+            acc = acc * 10 + (s.byte(pos) - zero).to_u64()
+            pos = pos + 1
+        }
+        let acc_i = acc.to_i64()
+        return .Some(make_small(if neg { -acc_i } else { acc_i }))
     }
     let num_limbs = (n + 8) / 9
     let limbs = Vec.with_capacity<u32>(num_limbs)
     let end = s.len()
     while end > start {
         let chunk_start = if end >= start + 9 { end - 9 } else { start }
-        let val: u32 = 0
-        for i in chunk_start..end {
-            val = val * 10 + (s.byte(i) - zero).to_u32()
+        let val: u64 = if end - chunk_start == 9 {
+            (s.byte(chunk_start) - zero).to_u64() * 100000000 + parse_8_digits_swar(s, chunk_start + 1)
+        } else {
+            let v: u64 = 0
+            for i in chunk_start..end {
+                v = v * 10 + (s.byte(i) - zero).to_u64()
+            }
+            v
         }
-        limbs.push(val)
+        limbs.push(val.to_u32())
         end = chunk_start
     }
     .Some(make_bigint(neg, move limbs))

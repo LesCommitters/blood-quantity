@@ -30,8 +30,53 @@ pub fn Decimal.make(move m: BigInt, exp: i64) -> Decimal {
     Decimal { val: Rat.from_bigint(move m).mul(Rat.pow10(exp)) }
 }
 
-/// m * 10^exp from i64
+/// Fast register-only power of 10 for e in 0..=17.
+priv fn dec_pow10_u64(e: u64) -> u64 {
+    let p: u64 = 1
+    for _ in 0..e {
+        p = p * 10
+    }
+    p
+}
+
+/// m * 10^exp from i64 (zero-allocation register fast path for |exp| <= 17).
 pub fn Decimal.make_i64(m: i64, exp: i64) -> Decimal {
+    if m == 0 {
+        return Decimal.zero()
+    }
+    if exp == 0 {
+        return Decimal { val: Rat.from_i64(m) }
+    }
+    if exp > 0 && exp <= 17 && m > -1000000000000000000 && m < 1000000000000000000 {
+        let p = dec_pow10_u64(exp.to_u64())
+        let mag: u64 = (if m < 0 { -m } else { m }).to_u64()
+        if mag < 1000000000000000000u64 / p {
+            let prod = (mag * p).to_i64()
+            return Decimal { val: Rat.from_i64(if m < 0 { -prod } else { prod }) }
+        }
+    }
+    if exp < 0 && exp >= -17 && m > -1000000000000000000 && m < 1000000000000000000 {
+        let e = (-exp).to_u64()
+        let neg = m < 0
+        let num: u64 = (if neg { -m } else { m }).to_u64()
+        // Strip common factors of 2 and 5 with 10^e = 2^e * 5^e in pure u64 registers
+        let twos: u64 = e
+        while twos > 0 && (num & 1) == 0 {
+            num = num >> 1
+            twos = twos - 1
+        }
+        let fives: u64 = e
+        while fives > 0 && num % 5 == 0 {
+            num = num / 5
+            fives = fives - 1
+        }
+        let den: u64 = 1u64 << twos
+        for _ in 0..fives {
+            den = den * 5
+        }
+        let snum = if neg { -(num.to_i64()) } else { num.to_i64() }
+        return Decimal { val: Rat { num: BigInt.from_i64(snum), den: BigInt.from_i64(den.to_i64()) } }
+    }
     Decimal.make(BigInt.from_i64(m), exp)
 }
 
