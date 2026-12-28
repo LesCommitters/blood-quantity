@@ -74,3 +74,25 @@ test "quantity in-place assign ops" {
     acc.sub_assign(item)?
     assert acc.amount.to_str() == "47.5"
 }
+
+test "compact series i32 and parallel sum" {
+    let eur = Unit.base(Kind.base("EUR"))
+    let cs = CompactSeries.with_capacity(eur.clone(), -2, 100000)
+    let qs = QuantitySeries.with_capacity(eur.clone(), -2, 100000)
+    for i in 0..100000 {
+        let v: i32 = (i % 1000 + 1).to_i32()
+        cs.push_mantissa(v)
+        qs.push_mantissa(v.to_i64())
+    }
+    let s1 = cs.sum()
+    let s2 = qs.sum()
+    assert s1 == s2
+    assert s1.amount.to_str() == "500500"
+
+    provide { std.tasks.PoolTasks } {
+        let p1 = cs.sum_par()
+        let p2 = qs.sum_par()
+        assert p1 == s1
+        assert p2 == s2
+    }
+}

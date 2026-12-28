@@ -36,3 +36,16 @@ test "fast quantity same-unit and mixed-unit ops" {
     let decoded = reg.decode(encoded) ?? FastQuantity.zero(m_id)
     assert decoded.equiv_same(sum)
 }
+
+test "fast quantity sum_slice" {
+    let reg = UnitRegistry.new()
+    let eur_id = reg.register("EUR", Unit.base(Kind.base("EUR")))
+    let xs: Vec<FastQuantity> = [
+        FastQuantity.make(12550, -2, eur_id),
+        FastQuantity.make(1999, -2, eur_id),
+        FastQuantity.make(451, -2, eur_id),
+    ]
+    let total = FastQuantity.sum_slice(xs.view_of())?
+    assert total.mantissa == 15000 && total.scale == -2
+    assert reg.encode(total) == "150 EUR"
+}
