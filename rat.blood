@@ -79,6 +79,11 @@ pub fn Rat.inv(r: Rat) -> Rat fails { Undefined } {
 priv fn rat_gcd_u64(a: u64, b: u64) -> u64 {
     if a == 0 { return b }
     if b == 0 { return a }
+    if b == 1 || a == 1 { return 1 }
+    // Fast coprime check for common decimal denominators (powers of 2 and 5: 10, 100, 1000, 10000)
+    if (b == 100 || b == 10 || b == 1000 || b == 10000) && (a & 1) != 0 && (a % 5) != 0 {
+        return 1
+    }
     let x = a
     let y = b
     while y != 0 {

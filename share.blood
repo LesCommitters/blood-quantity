@@ -271,7 +271,21 @@ pub fn Quantity.prorate(x: Quantity, part: Decimal, whole: Decimal, quantum: Qua
 }
 
 /// Sum of a list of quantities in a given unit (returns 0 in `u` for an empty list).
+/// Same-unit fast path avoids copying Unit on every element.
 pub fn sum_in(u: Unit, xs: [Quantity]) -> Quantity fails { Undefined } {
+    if xs.len() == 0 {
+        return Quantity.zero(u.clone())
+    }
+    let all_same = for x in xs {
+        if x.unit != u { break false }
+    } else { true }
+    if all_same {
+        let acc = Rat.zero()
+        for x in xs {
+            acc = acc.add(x.amount.val)
+        }
+        return Quantity { unit: u.clone(), amount: Decimal { val: acc } }
+    }
     let acc = Quantity.zero(u.clone())
     for x in xs {
         acc = acc.add(x)?
@@ -280,7 +294,18 @@ pub fn sum_in(u: Unit, xs: [Quantity]) -> Quantity fails { Undefined } {
 }
 
 /// Sum of a non-empty list of quantities of the same kind.
+/// Same-unit fast path avoids copying Unit on every element.
 pub fn sum_all(first: Quantity, rest: [Quantity]) -> Quantity fails { Undefined } {
+    let all_same = for x in rest {
+        if x.unit != first.unit { break false }
+    } else { true }
+    if all_same {
+        let acc = first.amount.val.clone()
+        for x in rest {
+            acc = acc.add(x.amount.val)
+        }
+        return Quantity { unit: first.unit.clone(), amount: Decimal { val: acc } }
+    }
     let acc = first.clone()
     for x in rest {
         acc = acc.add(x)?

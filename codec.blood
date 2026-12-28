@@ -411,37 +411,38 @@ priv fn group_digits(g: u32, grouping: Grouping, digits: str) -> Vec<u32> {
 
 priv const DIGITS2: [u8; 200] = b"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
 
-priv fn u64_to_digits_buf(v: u64) -> Vec<u8> {
+/// Format u64 into a stack-allocated [u8; 24] buffer from the back using DIGITS2.
+/// Returns (buf, start_idx) with zero heap allocations.
+priv fn u64_to_stack_buf(v: u64) -> ([u8; 24], u64) {
+    let buf: [u8; 24] = [0u8; 24]
     if v == 0 {
-        return ['0']
+        buf[23] = '0'
+        return (buf, 23)
     }
-    let rev = Vec.with_capacity<u8>(20)
+    let idx: u64 = 24
     let cur = v
     while cur >= 100 {
         let pair = (cur % 100) * 2
         cur = cur / 100
-        rev.push(DIGITS2[pair + 1])
-        rev.push(DIGITS2[pair])
+        idx = idx - 2
+        buf[idx] = DIGITS2[pair]
+        buf[idx + 1] = DIGITS2[pair + 1]
     }
     if cur >= 10 {
         let pair = cur * 2
-        rev.push(DIGITS2[pair + 1])
-        rev.push(DIGITS2[pair])
+        idx = idx - 2
+        buf[idx] = DIGITS2[pair]
+        buf[idx + 1] = DIGITS2[pair + 1]
     } else {
         let zero: u8 = '0'
-        rev.push(zero + cur.to_u8())
+        idx = idx - 1
+        buf[idx] = zero + cur.to_u8()
     }
-    let out = Vec.with_capacity<u8>(rev.len())
-    let i = rev.len()
-    while i > 0 {
-        i = i - 1
-        out.push(rev[i])
-    }
-    out
+    (buf, idx)
 }
 
 /// Format non-negative m / 10^e using decimal mark, optional group mark, and grouping style.
-/// Fast u64 + 2-digit lookup table path for small BigInts (zero BigInt pow10/div_rem/Vec<u32> allocations).
+/// Fast u64 + stack-buffer [u8; 24] + 2-digit lookup table path (single output buffer allocation).
 pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e: u64) -> str {
     if m.limbs.len() == 0 && e <= 17 {
         let neg = m.small < 0
@@ -450,17 +451,17 @@ pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e:
         for _ in 0..e { p10 = p10 * 10 }
         let q = a / p10
         let rem = a % p10
-        let int_buf = u64_to_digits_buf(q)
+        let (int_buf, int_start) = u64_to_stack_buf(q)
+        let n = 24 - int_start
         let out = std.bytes.Bytes.new()
         if neg {
             out.push_byte('-')
         }
         match grp {
             .None => {
-                for b in int_buf { out.push_byte(b) }
+                for i in int_start..24 { out.push_byte(int_buf[i]) }
             },
             .Some(g) => {
-                let n = int_buf.len()
                 let first_group: u64 = match grouping {
                     .Thousands => if n % 3 == 0 { 3 } else { n % 3 },
                     .Indian => if n <= 3 { n } else if (n - 3) % 2 == 0 { 2 } else { 1 },
@@ -475,21 +476,22 @@ pub fn write_plain(dec: u32, grp: Option<u32>, grouping: Grouping, m: BigInt, e:
                             .Indian => if n - idx <= 3 { n } else { next_sep + 2 },
                         }
                     }
-                    out.push_byte(int_buf[idx])
+                    out.push_byte(int_buf[int_start + idx])
                     idx = idx + 1
                 }
             },
         }
         if e > 0 {
             push_codepoint(mut out, dec)
-            let frac_buf = u64_to_digits_buf(rem)
-            if frac_buf.len() < e {
-                let pad = e - frac_buf.len()
+            let (frac_buf, frac_start) = u64_to_stack_buf(rem)
+            let flen = 24 - frac_start
+            if flen < e {
+                let pad = e - flen
                 for _ in 0..pad {
                     out.push_byte('0')
                 }
             }
-            for b in frac_buf { out.push_byte(b) }
+            for i in frac_start..24 { out.push_byte(frac_buf[i]) }
         }
         return out.to_str() ?? "0"
     }
@@ -1968,6 +1970,7 @@ priv fn try_decode_ascii_fast(v: Vocabulary, n: Notation, text: str) -> Option<Q
     let frac_digits: u64 = 0
     let in_frac = false
     let has_grp = false
+    let cur_grp_digits: u64 = 0
     let zero_u8: u8 = '0'
     while pos < len {
         let ch = text.byte(pos)
@@ -1979,29 +1982,42 @@ priv fn try_decode_ascii_fast(v: Vocabulary, n: Notation, text: str) -> Option<Q
             mant = mant * 10 + (ch - zero_u8).to_i64()
             if in_frac {
                 frac_digits = frac_digits + 1
+            } else {
+                cur_grp_digits = cur_grp_digits + 1
             }
             pos = pos + 1
         } else if ch == dec_b && !in_frac {
-            if has_grp {
-                // Verify grouping on complex grouped inputs via slow path
+            if has_grp && cur_grp_digits != 3 {
                 return .None
             }
             in_frac = true
             pos = pos + 1
-        } else if grp_b != 0 && ch == grp_b && !in_frac {
-            has_grp = true
-            return .None
+        } else if grp_b != 0 && ch == grp_b && !in_frac && n.grouping == .Thousands {
+            if !has_grp {
+                // First group must be 1..3 digits and not start with '0'
+                if cur_grp_digits == 0 || cur_grp_digits > 3 || text.byte(int_start) == '0' {
+                    return .None
+                }
+                has_grp = true
+            } else if cur_grp_digits != 3 {
+                return .None
+            }
+            cur_grp_digits = 0
+            pos = pos + 1
         } else {
             break
         }
     }
+    if has_grp && !in_frac && cur_grp_digits != 3 {
+        return .None
+    }
     if in_frac && frac_digits == 0 {
         return .None
     }
-    if !n.read.leading_zeros && (pos - int_start) > 1 && text.byte(int_start) == '0' && (!in_frac || text.byte(int_start + 1) != dec_b) {
+    if !n.read.leading_zeros && !has_grp && (pos - int_start) > 1 && text.byte(int_start) == '0' && (!in_frac || text.byte(int_start + 1) != dec_b) {
         return .None
     }
-    if n.group.is_some() && !n.read.ungrouped && (digits_total - frac_digits) > 3 {
+    if n.group.is_some() && !has_grp && !n.read.ungrouped && (digits_total - frac_digits) > 3 {
         return .None
     }
     // Check exponent chars -> fallback
@@ -2736,42 +2752,46 @@ pub fn Codec.compile(c: Codec) -> Compiled {
 }
 
 pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
-    // Fast path for Compiled .Compact on untagged quantities with pre-sorted ladder and no precision
+    // Fast path for Compiled .Compact on untagged quantities with borrowed pre-sorted ladder (ZERO ladder clone!)
     let n = c.codec.style
     if n.unit is .Compact {
         if x.unit.kind_tag.is_none() && n.precision.is_none() && n.precision_by.len() == 0 && n.read.unitless {
-            if c.compact_ladders.get_cloned(x.unit.kind) is .Some(ladder) {
+            if (try c.compact_ladders.get(x.unit.kind)) is .Ok(ladder) {
                 let xv = x.value()
-                let chosen: Option<(Unit, str)> = .None
+                let chosen_idx: Option<u64> = .None
                 if xv.is_zero() {
-                    for item in ladder {
-                        if item.0.factor == Rat.one() {
-                            chosen = .Some(item.clone())
+                    for i in 0..ladder.len() {
+                        if ladder[i].0.factor.num.is_one() && ladder[i].0.factor.den.is_one() {
+                            chosen_idx = .Some(i)
                             break
                         }
                     }
                 } else {
                     let mag = xv.abs()
-                    for item in ladder {
-                        if item.0.factor <= mag {
-                            chosen = .Some(item.clone())
+                    for i in 0..ladder.len() {
+                        if ladder[i].0.factor <= mag {
+                            chosen_idx = .Some(i)
                         } else {
                             break
                         }
                     }
-                    if chosen.is_none() {
-                        for item in ladder {
-                            if item.0.factor == Rat.one() {
-                                chosen = .Some(item.clone())
+                    if chosen_idx.is_none() {
+                        for i in 0..ladder.len() {
+                            if ladder[i].0.factor.num.is_one() && ladder[i].0.factor.den.is_one() {
+                                chosen_idx = .Some(i)
                                 break
                             }
                         }
                     }
                 }
-                if chosen is .Some(pair) {
-                    let u = pair.0
-                    let tok = pair.1
-                    let q = xv.div(u.factor) ?? Rat.zero()
+                if chosen_idx is .Some(ci) {
+                    let u = ladder[ci].0
+                    let tok = ladder[ci].1
+                    let q = if u.factor.num.is_one() && u.factor.den.is_one() {
+                        xv
+                    } else {
+                        xv.div(u.factor) ?? Rat.zero()
+                    }
                     if decimal_form(q) is .Some(df) {
                         let neg = df.0.is_neg()
                         let mag_str = write_plain(n.decimal, n.group, n.grouping, df.0.abs(), df.1)
