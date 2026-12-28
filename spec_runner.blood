@@ -2214,10 +2214,8 @@ priv fn eval_case(v: quantity.Vocabulary, si_v: quantity.Vocabulary, c: std.json
         if n > 1000000 || n < -1000000 {
             return .Reason("out-of-range")
         }
-        for e in u.kind.entries {
-            if e.exp > 1000000 || e.exp < -1000000 {
-                return .Reason("out-of-range")
-            }
+        if u.kind.max_abs_exp() > 1000000 {
+            return .Reason("out-of-range")
         }
         return .UnitVal(u.pow(n))
     }

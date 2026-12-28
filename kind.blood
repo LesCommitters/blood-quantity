@@ -7,9 +7,66 @@ pub struct KindEntry {
     pub exp: i64,
 }
 
+/// Bit-packing constants for the 7 SI base dimensions in alphabetical order:
+/// slot 0: A, 1: K, 2: cd, 3: kg, 4: m, 5: mol, 6: s.
+/// Each slot is an 8-bit biased exponent (bias = 128, range [-127, +127]).
+/// Bit 63 = 1 means packed SI mode (`entries` is empty -> zero heap allocations).
+priv const PACKED_FLAG: u64 = 9223372036854775808 // 1 << 63
+
+priv fn packed_zero_word() -> u64 {
+    // Bit 63 set, bytes 0..6 all set to 128 (0x80)
+    let b: u64 = 128
+    PACKED_FLAG
+        | b
+        | (b << 8)
+        | (b << 16)
+        | (b << 24)
+        | (b << 32)
+        | (b << 40)
+        | (b << 48)
+}
+
+priv fn si_slot(name: str) -> Option<u64> {
+    match name {
+        "A" => .Some(0),
+        "K" => .Some(1),
+        "cd" => .Some(2),
+        "kg" => .Some(3),
+        "m" => .Some(4),
+        "mol" => .Some(5),
+        "s" => .Some(6),
+        _ => .None,
+    }
+}
+
+priv fn si_name(slot: u64) -> str {
+    match slot {
+        0 => "A",
+        1 => "K",
+        2 => "cd",
+        3 => "kg",
+        4 => "m",
+        5 => "mol",
+        _ => "s",
+    }
+}
+
+priv fn packed_get(p: u64, slot: u64) -> i64 {
+    let byte = (p >> (slot * 8)) & 255
+    byte.to_i64() - 128
+}
+
+priv fn packed_set(p: u64, slot: u64, exp: i64) -> u64 {
+    let shift = slot * 8
+    let mask = 255u64 << shift
+    let cleared = p & (std.u64.MAX ^ mask)
+    cleared | (((exp + 128).to_u64() & 255) << shift)
+}
+
 /// Canonical exponent map over named dimensions, sorted strictly by name, with no zero exponents.
-/// Hash is cached once on construction so unequal kinds can be rejected in O(1).
+/// SI dimensions with exponents in [-127, +127] are bit-packed into `packed: u64` with zero heap allocations.
 pub struct Kind {
+    pub packed: u64,
     pub entries: Vec<KindEntry>,
     pub cached_hash: u64,
 }
@@ -24,37 +81,137 @@ priv fn compute_entries_hash(entries: [KindEntry]) -> u64 {
     std.hash.mix64(h)
 }
 
+priv fn make_packed(p: u64) -> Kind {
+    Kind { packed: p, entries: [], cached_hash: std.hash.mix64(p) }
+}
+
+priv fn try_pack_entries(entries: [KindEntry]) -> Option<u64> {
+    let p = packed_zero_word()
+    for e in entries {
+        if e.exp < -127 || e.exp > 127 {
+            return .None
+        }
+        let slot = si_slot(e.name)?
+        p = packed_set(p, slot, e.exp)
+    }
+    .Some(p)
+}
+
 priv fn Kind.from_canon(move entries: Vec<KindEntry>) -> Kind {
+    if try_pack_entries(entries.view_of()) is .Some(p) {
+        return make_packed(p)
+    }
     let h = compute_entries_hash(entries.view_of())
-    Kind { entries, cached_hash: h }
+    Kind { packed: 0, entries, cached_hash: h }
 }
 
-/// Dimensionless kind (a plain number, a rate).
-pub fn Kind.one() -> Kind {
-    Kind.from_canon([])
+/// Whether this Kind uses the zero-allocation bit-packed SI representation.
+pub fn Kind.is_packed(k: Kind) -> bool {
+    (k.packed & PACKED_FLAG) != 0
 }
 
-/// A named base dimension (e.g. "m", "EUR", "Cents").
-pub fn Kind.base(n: str) -> Kind {
-    Kind.from_canon([KindEntry { name: n.clone(), exp: 1 }])
+/// Materialize canonical (name, exp) entries for any Kind (allocates only for packed SI kinds).
+pub fn Kind.to_entries(k: Kind) -> Vec<KindEntry> {
+    if !k.is_packed() {
+        return k.entries.clone()
+    }
+    let out: Vec<KindEntry> = []
+    for slot in 0..7u64 {
+        let e = packed_get(k.packed, slot)
+        if e != 0 {
+            out.push(KindEntry { name: si_name(slot), exp: e })
+        }
+    }
+    out
 }
 
-/// A base raised to an integer power (dimensionless when e == 0).
-pub fn Kind.pow(n: str, e: i64) -> Kind {
-    if e == 0 {
-        Kind.one()
-    } else {
-        Kind.from_canon([KindEntry { name: n.clone(), exp: e }])
+/// If this kind has exactly one base dimension entry, return Some((name, exp)) without heap allocation.
+pub fn Kind.single_entry(k: Kind) -> Option<(str, i64)> {
+    if !k.is_packed() {
+        if k.entries.len() == 1 {
+            return .Some((k.entries[0].name.clone(), k.entries[0].exp))
+        }
+        return .None
+    }
+    let found_slot: Option<u64> = .None
+    let found_exp: i64 = 0
+    for slot in 0..7u64 {
+        let e = packed_get(k.packed, slot)
+        if e != 0 {
+            if found_slot.is_some() {
+                return .None
+            }
+            found_slot = .Some(slot)
+            found_exp = e
+        }
+    }
+    match found_slot {
+        .Some(s) => .Some((si_name(s), found_exp)),
+        .None => .None,
     }
 }
 
-/// Whether this kind is dimensionless.
-pub fn Kind.is_one(k: Kind) -> bool {
-    k.entries.len() == 0
+/// Maximum absolute exponent in this kind (zero allocations).
+pub fn Kind.max_abs_exp(k: Kind) -> u64 {
+    let m: u64 = 0
+    if k.is_packed() {
+        for slot in 0..7u64 {
+            let e = packed_get(k.packed, slot)
+            let a = (if e < 0 { -e } else { e }).to_u64()
+            if a > m { m = a }
+        }
+        return m
+    }
+    for e in k.entries {
+        let a = (if e.exp < 0 { -e.exp } else { e.exp }).to_u64()
+        if a > m { m = a }
+    }
+    m
 }
 
-/// Exponent of a base dimension name in this kind (0 when absent).
+/// Dimensionless kind (a plain number, a rate). Zero heap allocations.
+pub fn Kind.one() -> Kind {
+    make_packed(packed_zero_word())
+}
+
+/// A named base dimension (e.g. "m", "EUR", "Cents"). Zero heap allocations for SI bases.
+pub fn Kind.base(n: str) -> Kind {
+    if si_slot(n) is .Some(slot) {
+        return make_packed(packed_set(packed_zero_word(), slot, 1))
+    }
+    Kind.from_canon([KindEntry { name: n.clone(), exp: 1 }])
+}
+
+/// A base raised to an integer power (dimensionless when e == 0). Zero heap allocations for SI bases in [-127, 127].
+pub fn Kind.pow(n: str, e: i64) -> Kind {
+    if e == 0 {
+        return Kind.one()
+    }
+    if e >= -127 && e <= 127 {
+        if si_slot(n) is .Some(slot) {
+            return make_packed(packed_set(packed_zero_word(), slot, e))
+        }
+    }
+    Kind.from_canon([KindEntry { name: n.clone(), exp: e }])
+}
+
+/// Whether this kind is dimensionless. O(1).
+pub fn Kind.is_one(k: Kind) -> bool {
+    if k.is_packed() {
+        k.packed == packed_zero_word()
+    } else {
+        k.entries.len() == 0
+    }
+}
+
+/// Exponent of a base dimension name in this kind (0 when absent). O(1) for SI bases.
 pub fn Kind.exp(k: Kind, x: str) -> i64 {
+    if k.is_packed() {
+        return match si_slot(x) {
+            .Some(slot) => packed_get(k.packed, slot),
+            .None => 0,
+        }
+    }
     for e in k.entries {
         if e.name == x {
             return e.exp
@@ -99,13 +256,42 @@ priv fn merge_entries(a: [KindEntry], b: [KindEntry]) -> Vec<KindEntry> {
     out
 }
 
-/// Product of two kinds: exponents add, result stays canonical.
+/// Product of two kinds: exponents add, result stays canonical. Zero heap allocations for packed SI kinds.
 pub fn Kind.mul(a: Kind, b: Kind) -> Kind {
-    Kind.from_canon(merge_entries(a.entries.view_of(), b.entries.view_of()))
+    if a.is_packed() && b.is_packed() {
+        let out = packed_zero_word()
+        let overflow = for slot in 0..7u64 {
+            let s = packed_get(a.packed, slot) + packed_get(b.packed, slot)
+            if s < -127 || s > 127 {
+                break true
+            }
+            if s != 0 {
+                out = packed_set(out, slot, s)
+            }
+        } else {
+            false
+        }
+        if !overflow {
+            return make_packed(out)
+        }
+    }
+    let ae = a.to_entries()
+    let be = b.to_entries()
+    Kind.from_canon(merge_entries(ae.view_of(), be.view_of()))
 }
 
-/// Inverse of a kind: every exponent negated.
+/// Inverse of a kind: every exponent negated. Zero heap allocations for packed SI kinds.
 pub fn Kind.inv(a: Kind) -> Kind {
+    if a.is_packed() {
+        let out = packed_zero_word()
+        for slot in 0..7u64 {
+            let e = packed_get(a.packed, slot)
+            if e != 0 {
+                out = packed_set(out, slot, -e)
+            }
+        }
+        return make_packed(out)
+    }
     let out = Vec.with_capacity<KindEntry>(a.entries.len())
     for e in a.entries {
         out.push(KindEntry { name: e.name.clone(), exp: -e.exp })
@@ -115,16 +301,55 @@ pub fn Kind.inv(a: Kind) -> Kind {
 
 /// Quotient of two kinds.
 pub fn Kind.div(a: Kind, b: Kind) -> Kind {
+    if a.is_packed() && b.is_packed() {
+        let out = packed_zero_word()
+        let overflow = for slot in 0..7u64 {
+            let s = packed_get(a.packed, slot) - packed_get(b.packed, slot)
+            if s < -127 || s > 127 {
+                break true
+            }
+            if s != 0 {
+                out = packed_set(out, slot, s)
+            }
+        } else {
+            false
+        }
+        if !overflow {
+            return make_packed(out)
+        }
+    }
     a.mul(b.inv())
 }
 
-/// Kind raised to an integer power: every exponent multiplied by n.
+/// Kind raised to an integer power: every exponent multiplied by n. Zero heap allocations for packed SI kinds.
 pub fn Kind.zpow(a: Kind, n: i64) -> Kind {
     if n == 0 {
         return Kind.one()
     }
-    let out = Vec.with_capacity<KindEntry>(a.entries.len())
-    for e in a.entries {
+    if n == 1 {
+        return a.clone()
+    }
+    if a.is_packed() {
+        let out = packed_zero_word()
+        let overflow = for slot in 0..7u64 {
+            let e = packed_get(a.packed, slot)
+            if e != 0 {
+                let p = n * e
+                if p < -127 || p > 127 {
+                    break true
+                }
+                out = packed_set(out, slot, p)
+            }
+        } else {
+            false
+        }
+        if !overflow {
+            return make_packed(out)
+        }
+    }
+    let ae = a.to_entries()
+    let out = Vec.with_capacity<KindEntry>(ae.len())
+    for e in ae {
         out.push(KindEntry { name: e.name.clone(), exp: n * e.exp })
     }
     Kind.from_canon(move out)
@@ -227,6 +452,9 @@ pub fn Kind.of_name(n: Name) -> Kind {
 }
 
 pub fn Kind.well_named(k: Kind) -> bool {
+    if k.is_packed() {
+        return true
+    }
     for e in k.entries {
         if !valid_name(e.name) {
             return false
@@ -246,8 +474,23 @@ pub fn Kind.of_entries_checked(entries: [KindEntry]) -> Option<Kind> {
 
 /// Normal form as text: "Cents·Poste^-1", or "1" for dimensionless.
 pub fn Kind.print(k: Kind) -> str {
-    if k.entries.len() == 0 {
+    if k.is_one() {
         return "1"
+    }
+    if k.is_packed() {
+        let parts: Vec<str> = []
+        for slot in 0..7u64 {
+            let e = packed_get(k.packed, slot)
+            if e != 0 {
+                let nm = si_name(slot)
+                if e == 1 {
+                    parts.push(nm)
+                } else {
+                    parts.push("${nm}^${e}")
+                }
+            }
+        }
+        return std.text.join(parts, "·")
     }
     let parts = Vec.with_capacity<str>(k.entries.len())
     for e in k.entries {
@@ -322,6 +565,12 @@ pub fn Kind.parse_e(t: str) -> Kind fails { Error } {
 
 impl std.Eq for Kind {
     pub fn eq(a: Kind, b: Kind) -> bool {
+        if a.is_packed() && b.is_packed() {
+            return a.packed == b.packed
+        }
+        if a.is_packed() != b.is_packed() {
+            return false
+        }
         if a.cached_hash != b.cached_hash {
             return false
         }
@@ -339,11 +588,18 @@ impl std.Eq for Kind {
 
 impl std.Ord for Kind {
     pub fn cmp(a: Kind, b: Kind) -> Ordering {
+        if a.is_packed() && b.is_packed() {
+            if a.packed == b.packed {
+                return .Equal
+            }
+        }
+        let ae = a.to_entries()
+        let be = b.to_entries()
         let i: u64 = 0
-        while i < a.entries.len() && i < b.entries.len() {
-            match a.entries[i].name.cmp(b.entries[i].name) {
+        while i < ae.len() && i < be.len() {
+            match ae[i].name.cmp(be[i].name) {
                 .Equal => {
-                    match a.entries[i].exp.cmp(b.entries[i].exp) {
+                    match ae[i].exp.cmp(be[i].exp) {
                         .Equal => {
                             i = i + 1
                         },
@@ -353,7 +609,7 @@ impl std.Ord for Kind {
                 other => return other,
             }
         }
-        a.entries.len().cmp(b.entries.len())
+        ae.len().cmp(be.len())
     }
     pub fn unordered(v: Kind) -> bool {
         let _ = v

@@ -254,23 +254,60 @@ priv fn sub_mag(a: [u32], b: [u32]) -> Vec<u32> {
     trim_limbs(move out)
 }
 
-priv fn mul_mag(a: [u32], b: [u32]) -> Vec<u32> {
-    if a.len() == 0 || b.len() == 0 {
+priv fn slice_limbs(a: [u32], lo: u64, hi: u64) -> Vec<u32> {
+    let start = if lo > a.len() { a.len() } else { lo }
+    let end = if hi > a.len() { a.len() } else { hi }
+    if start >= end {
         return []
     }
-    if a.len() == 1 && b.len() == 1 {
-        let p = a[0].to_u64() * b[0].to_u64()
-        if p >= LIMB_BASE {
-            return [(p % LIMB_BASE).to_u32(), (p / LIMB_BASE).to_u32()]
+    let out = Vec.with_capacity<u32>(end - start)
+    for i in start..end {
+        out.push(a[i])
+    }
+    trim_limbs(move out)
+}
+
+priv fn add_shifted_mag(mut dst: Vec<u32>, src: [u32], shift: u64) {
+    if src.len() == 0 {
+        return
+    }
+    let need = shift + src.len() + 1
+    if dst.len() < need {
+        dst.reserve(need - dst.len())
+        while dst.len() < need {
+            dst.push(0)
         }
-        return [p.to_u32()]
     }
-    if b.len() == 1 {
-        return mul_small_mag(a, b[0].to_u64())
+    let carry: u64 = 0
+    for i in 0..src.len() {
+        let s = dst[shift + i].to_u64() + src[i].to_u64() + carry
+        if s >= LIMB_BASE {
+            dst[shift + i] = (s - LIMB_BASE).to_u32()
+            carry = 1
+        } else {
+            dst[shift + i] = s.to_u32()
+            carry = 0
+        }
     }
-    if a.len() == 1 {
-        return mul_small_mag(b, a[0].to_u64())
+    let k = shift + src.len()
+    while carry > 0 {
+        if k >= dst.len() {
+            dst.push(carry.to_u32())
+            break
+        }
+        let s = dst[k].to_u64() + carry
+        if s >= LIMB_BASE {
+            dst[k] = (s - LIMB_BASE).to_u32()
+            carry = 1
+        } else {
+            dst[k] = s.to_u32()
+            carry = 0
+        }
+        k = k + 1
     }
+}
+
+priv fn mul_mag_schoolbook(a: [u32], b: [u32]) -> Vec<u32> {
     let out = Vec.filled<u32>(a.len() + b.len(), 0)
     for i in 0..a.len() {
         let carry: u64 = 0
@@ -288,6 +325,46 @@ priv fn mul_mag(a: [u32], b: [u32]) -> Vec<u32> {
             k = k + 1
         }
     }
+    trim_limbs(move out)
+}
+
+/// Karatsuba multiplication for large limb arrays (O(n^1.585)), falling back to schoolbook below 32 limbs.
+priv fn mul_mag(a: [u32], b: [u32]) -> Vec<u32> {
+    if a.len() == 0 || b.len() == 0 {
+        return []
+    }
+    if a.len() == 1 && b.len() == 1 {
+        let p = a[0].to_u64() * b[0].to_u64()
+        if p >= LIMB_BASE {
+            return [(p % LIMB_BASE).to_u32(), (p / LIMB_BASE).to_u32()]
+        }
+        return [p.to_u32()]
+    }
+    if b.len() == 1 {
+        return mul_small_mag(a, b[0].to_u64())
+    }
+    if a.len() == 1 {
+        return mul_small_mag(b, a[0].to_u64())
+    }
+    if a.len() < 32 || b.len() < 32 {
+        return mul_mag_schoolbook(a, b)
+    }
+    let m = (if a.len() > b.len() { a.len() } else { b.len() }) / 2
+    let a0 = slice_limbs(a, 0, m)
+    let a1 = slice_limbs(a, m, a.len())
+    let b0 = slice_limbs(b, 0, m)
+    let b1 = slice_limbs(b, m, b.len())
+    let z0 = mul_mag(a0.view_of(), b0.view_of())
+    let z2 = mul_mag(a1.view_of(), b1.view_of())
+    let a01 = add_mag(a0.view_of(), a1.view_of())
+    let b01 = add_mag(b0.view_of(), b1.view_of())
+    let p01 = mul_mag(a01.view_of(), b01.view_of())
+    let z02 = add_mag(z0.view_of(), z2.view_of())
+    let z1 = sub_mag(p01.view_of(), z02.view_of())
+    let out = Vec.filled<u32>(a.len() + b.len() + 1, 0)
+    add_shifted_mag(mut out, z0.view_of(), 0)
+    add_shifted_mag(mut out, z1.view_of(), m)
+    add_shifted_mag(mut out, z2.view_of(), 2 * m)
     trim_limbs(move out)
 }
 

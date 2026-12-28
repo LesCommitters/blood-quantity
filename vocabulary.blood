@@ -132,7 +132,7 @@ pub fn Vocabulary.new(defs: [DimDef]) -> Vocabulary fails { Error } {
                 if k.print() != d.key {
                     fail Error.new("derived dimension ${d.key} is not in normal form")
                 }
-                for ke in k.entries {
+                for ke in k.to_entries() {
                     if !bases.contains(ke.name) {
                         fail Error.new("derived dimension ${d.key} references undeclared base ${ke.name}")
                     }

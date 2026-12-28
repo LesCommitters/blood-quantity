@@ -33,7 +33,7 @@ pub fn child_kind(parent: Kind, c: str) -> Kind {
 /// Keep only the entries whose name satisfies `keep`.
 pub fn Kind.restrict(a: Kind, keep: str -> bool) -> Kind {
     let out: Vec<KindEntry> = []
-    for e in a.entries {
+    for e in a.to_entries() {
         if keep(e.name) {
             out.push(KindEntry { name: e.name.clone(), exp: e.exp })
         }
@@ -44,7 +44,7 @@ pub fn Kind.restrict(a: Kind, keep: str -> bool) -> Kind {
 /// Drop the names in `names` (going up the tree past those children).
 pub fn Kind.drop(a: Kind, names: [str]) -> Kind {
     let out: Vec<KindEntry> = []
-    for e in a.entries {
+    for e in a.to_entries() {
         let drop_it = for n in names {
             if n == e.name {
                 break true
