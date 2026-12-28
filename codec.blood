@@ -3331,6 +3331,41 @@ priv fn compiled_decode_fast(c: Compiled, text: str) -> Option<Quantity> {
             return .Some(Quantity { unit: c.short_units[slot].fast_clone(), amount: amt })
         }
     }
+    // Fast compound quotient `a/b` (e.g. `km/h`, `m/s`) when both sides hit short_keys
+    if sym_len >= 3 && sym_len <= 17 && c.codec.style.read.maximum_exponent >= 10 {
+        let slash: u64 = len
+        let j: u64 = sym_start
+        while j < len {
+            let b = text.byte(j)
+            if b == '/' {
+                if slash == len {
+                    slash = j
+                } else {
+                    return .None
+                }
+            } else if b == ' ' || b == '^' || b == '*' || b == '(' || b == ')' || b == '\t' || b == '\n' || b == '\r' {
+                return .None
+            }
+            j = j + 1
+        }
+        if slash > sym_start && slash + 1 < len {
+            let la = slash - sym_start
+            let lb = len - (slash + 1)
+            if la <= 8 && lb <= 8 {
+                let pka: u64 = if la == 1 { text.byte(sym_start).to_u64() } else { compiled_pack_sym(text, sym_start, slash) }
+                let pkb: u64 = if lb == 1 { text.byte(slash + 1).to_u64() } else { compiled_pack_sym(text, slash + 1, len) }
+                let sa = compiled_sym_slot(pka)
+                let sb = compiled_sym_slot(pkb)
+                if c.short_keys[sa] == pka && c.short_keys[sb] == pkb {
+                    let ua = c.short_units[sa]
+                    let ub = c.short_units[sb]
+                    if ua.kind_tag().is_none() && ub.kind_tag().is_none() {
+                        return .Some(Quantity { unit: ua.div(ub), amount: amt })
+                    }
+                }
+            }
+        }
+    }
     .None
 }
 

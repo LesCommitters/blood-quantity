@@ -53,6 +53,15 @@ pub fn Point.translate(p: Point, delta: Quantity) -> Point fails { Undefined } {
 
 /// Convert a point to another scale of the same kind, exactly.
 pub fn Point.convert(p: Point, s: Scale) -> Point fails { Undefined } {
+    if p.scale == s {
+        return p.clone()
+    }
+    if s.origin.unit == s.unit {
+        let abs = p.absolute()
+        let abs_in_s = abs.convert(s.unit)?
+        let off = abs_in_s.sub(s.origin)?
+        return Point { scale: s.clone(), offset: off }
+    }
     let diff = p.absolute().sub(s.origin)?
     let off = diff.convert(s.unit)?
     Point { scale: s.clone(), offset: off }

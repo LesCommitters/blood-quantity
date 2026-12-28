@@ -239,8 +239,71 @@ pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
     Quantity.of_value(u.fast_clone(), q.value())?
 }
 
+/// Exact i64 rounding of `m / 10^k` (`1 <= k <= 18`) for all `RoundingMode`s, zero allocations.
+priv fn round_i64_div_pow10(m: i64, k: i64, mode: RoundingMode) -> i64 fails { Undefined } {
+    let p = dec_pow10_u64(k.to_u64()).to_i64()
+    let q = m / p
+    let r = m % p
+    if r == 0 {
+        return q
+    }
+    match mode {
+        .Unnecessary => { fail .Inexact },
+        .ToZero => q,
+        .FromZero => if r > 0 { q + 1 } else { q - 1 },
+        .Ceil => if r > 0 { q + 1 } else { q },
+        .Floor => if r < 0 { q - 1 } else { q },
+        _ => {
+            let abs_r: u64 = if r < 0 { (-r).to_u64() } else { r.to_u64() }
+            let twice_r: u64 = abs_r * 2
+            let pu: u64 = p.to_u64()
+            if twice_r < pu {
+                q
+            } else if twice_r > pu {
+                if r > 0 { q + 1 } else { q - 1 }
+            } else {
+                match mode {
+                    .HalfFromZero => if r > 0 { q + 1 } else { q - 1 },
+                    .HalfToZero => q,
+                    .HalfCeil => if r > 0 { q + 1 } else { q },
+                    .HalfFloor => if r < 0 { q - 1 } else { q },
+                    .HalfEven => if (q & 1) == 0 { q } else if r > 0 { q + 1 } else { q - 1 },
+                    .HalfOdd => if (q & 1) != 0 { q } else if r > 0 { q + 1 } else { q - 1 },
+                    _ => q,
+                }
+            }
+        },
+    }
+}
+
 /// Convert into another unit of the same kind, rounding the amount to `scale` decimals by `mode`.
 pub fn Quantity.convert_rounded(q: Quantity, u: Unit, scale: u64, mode: RoundingMode) -> Quantity fails { Undefined } {
+    if scale <= 18 {
+        match (q.unit, u) {
+            (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+                if k1 != k2 {
+                    fail .KindMismatch
+                }
+                if q.amount is .Small { m, exp } {
+                    let shift = exp + (e1 - e2) + scale.to_i64()
+                    if shift == 0 {
+                        return Quantity { unit: u.fast_clone(), amount: Decimal.make_i64(m, -(scale.to_i64())) }
+                    }
+                    if shift > 0 && shift <= 18 {
+                        let p = dec_pow10_u64(shift.to_u64()).to_i64()
+                        if m >= -(std.i64.MAX / p) && m <= (std.i64.MAX / p) {
+                            return Quantity { unit: u.fast_clone(), amount: Decimal.make_i64(m * p, -(scale.to_i64())) }
+                        }
+                    }
+                    if shift < 0 && shift >= -18 {
+                        let rounded_i64 = round_i64_div_pow10(m, -shift, mode)?
+                        return Quantity { unit: u.fast_clone(), amount: Decimal.make_i64(rounded_i64, -(scale.to_i64())) }
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
     if !q.unit.same_kind(u) {
         fail .KindMismatch
     }
