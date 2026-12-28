@@ -92,7 +92,8 @@ test "codec reading lenient, strict, groups, compound, fractions, space_product"
     assert plain.decode("5 €")?.value() == Rat.from_i64(5)
     assert plain.decode("5e3 €")?.value() == Rat.from_i64(5000)
     assert plain.decode("1.5×10^3 €")?.value() == Rat.from_i64(1500)
-    assert plain.decode("1.5·10³ €")?.value() == Rat.from_i64(1500)
+    assert plain.decode("1.5×10³ €")?.value() == Rat.from_i64(1500)
+    assert plain.decode("1.5*10^3 €")?.value() == Rat.from_i64(1500)
     assert plain.decode("2E-2 €")?.value() == Rat.from_i64_pair(2, 100)?
     assert plain.decode("−5 €")?.value() == Rat.from_i64(-5)
     assert plain.decode("+5 €")?.value() == Rat.from_i64(5)

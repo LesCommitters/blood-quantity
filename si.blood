@@ -4,6 +4,10 @@ priv fn udef(sym: str, factor: quantity.Factor) -> quantity.UnitDef {
     quantity.UnitDef { symbol: sym.clone(), factor: factor.clone() }
 }
 
+priv fn ukdef(sym: str, factor: quantity.Factor, tag: str) -> quantity.UnitDef {
+    quantity.UnitDef { symbol: sym.clone(), factor: factor.clone(), kind_tag: .Some(tag.clone()) }
+}
+
 priv fn ddef(key: str, move units: Vec<quantity.UnitDef>) -> quantity.DimDef {
     quantity.DimDef { key: key.clone(), units }
 }
@@ -45,19 +49,22 @@ pub fn vocabulary() -> quantity.Vocabulary {
         ddef("A", [udef("mA", .Ten(-3)), udef("kA", .Ten(3))]),
         ddef("K", [udef("mK", .Ten(-3))]),
         ddef("mol", [udef("mmol", .Ten(-3)), udef("µmol", .Ten(-6))]),
-        ddef("cd", [udef("lm", .Ten(0))]),
+        ddef("cd", [ukdef("lm", .Ten(0), "luminous flux")]),
         ddef("1", [udef("%", .Ten(-2)), udef("‰", .Ten(-3)), udef("ppm", .Ten(-6))]),
         ddef("m^2", [udef("ha", .Ten(4))]),
         ddef("m^3", [udef("L", .Ten(-3)), udef("l", .Ten(-3)), udef("mL", .Ten(-6))]),
         ddef("s^-1", [
-            udef("Hz", .Ten(0)),
-            udef("kHz", .Ten(3)),
-            udef("MHz", .Ten(6)),
-            udef("GHz", .Ten(9)),
-            udef("Bq", .Ten(0)),
+            ukdef("Hz", .Ten(0), "frequency"),
+            ukdef("kHz", .Ten(3), "frequency"),
+            ukdef("MHz", .Ten(6), "frequency"),
+            ukdef("GHz", .Ten(9), "frequency"),
+            ukdef("Bq", .Ten(0), "activity"),
         ]),
         ddef("cd·m^-2", [udef("lx", .Ten(0))]),
-        ddef("m^2·s^-2", [udef("Gy", .Ten(0)), udef("Sv", .Ten(0))]),
+        ddef("m^2·s^-2", [
+            ukdef("Gy", .Ten(0), "absorbed dose"),
+            ukdef("Sv", .Ten(0), "dose equivalent"),
+        ]),
         ddef("mol·s^-1", [udef("kat", .Ten(0))]),
         ddef("A^-1·kg·s^-2", [udef("T", .Ten(0))]),
         ddef("A^-1·kg·m^2·s^-2", [udef("Wb", .Ten(0))]),
@@ -78,19 +85,33 @@ pub fn vocabulary() -> quantity.Vocabulary {
             udef("bar", .Ten(5)),
         ]),
         ddef("kg·m^2·s^-2", [
-            udef("J", .Ten(0)),
-            udef("kJ", .Ten(3)),
-            udef("MJ", .Ten(6)),
-            udef("Wh", .Times("3600")),
-            udef("kWh", .Times("3600000")),
+            ukdef("J", .Ten(0), "energy"),
+            ukdef("kJ", .Ten(3), "energy"),
+            ukdef("MJ", .Ten(6), "energy"),
+            ukdef("Wh", .Times("3600"), "energy"),
+            ukdef("kWh", .Times("3600000"), "energy"),
         ]),
         ddef("kg·m^2·s^-3", [udef("W", .Ten(0)), udef("kW", .Ten(3)), udef("MW", .Ten(6))]),
         ddef("A·s", [udef("C", .Ten(0))]),
-        ddef("A^-1·kg·m^2·s^-3", [udef("V", .Ten(0)), udef("mV", .Ten(-3)), udef("kV", .Ten(3))]),
+        ddef("A^-1·kg·m^2·s^-3", [udef("V", .Ten(0)), udef("mV", .Ten(-3)), udef("kV", .Ten(3)), udef("MV", .Ten(6))]),
         ddef("A^-2·kg·m^2·s^-3", [udef("Ω", .Ten(0)), udef("kΩ", .Ten(3))]),
         ddef("m·s^-2", [udef("Gal", .Ten(-2))]),
     ]
-    quantity.Vocabulary.new(defs.view_of()) ?? quantity.Vocabulary.empty()
+    let v = quantity.Vocabulary.new(defs.view_of()) ?? quantity.Vocabulary.empty()
+    // Tag `cd` as luminous intensity (distinct from `lm` luminous flux)
+    for i in 0..v.jargon.len() {
+        if v.jargon[i].symbol == "cd" {
+            v.jargon[i].unit.kind_tag = .Some("luminous intensity")
+        }
+    }
+    // Add `N·m` as torque (distinct from `J` energy)
+    if quantity.Kind.parse("kg·m^2·s^-2") is .Some(tk) {
+        v.jargon.push(quantity.JargonEntry {
+            symbol: "N·m",
+            unit: quantity.Unit { kind: tk, factor: quantity.Rat.one(), kind_tag: .Some("torque") },
+        })
+    }
+    v
 }
 
 /// Currencies vocabulary from quantity-spec (ISO 4217 base dimensions).
@@ -109,6 +130,13 @@ pub fn currencies_vocabulary() -> quantity.Vocabulary {
 /// 2019 SI defining constants (exact rational decimals per BIPM/CODATA) and eV.
 pub fn constants_vocabulary() -> quantity.Vocabulary {
     let defs: Vec<quantity.DimDef> = [
+        ddef("m", []),
+        ddef("kg", []),
+        ddef("s", []),
+        ddef("A", []),
+        ddef("K", []),
+        ddef("mol", []),
+        ddef("cd", []),
         ddef("kg·m^2·s^-1", [udef("[h]", .Times("0.000000000000000000000000000000000662607015"))]),
         ddef("A·s", [udef("[e]", .Times("0.0000000000000000001602176634"))]),
         ddef("K^-1·kg·m^2·s^-2", [udef("[k]", .Times("0.00000000000000000000001380649"))]),
@@ -116,7 +144,7 @@ pub fn constants_vocabulary() -> quantity.Vocabulary {
         ddef("m·s^-1", [udef("[c]", .Times("299792458"))]),
         ddef("s^-1", [udef("[Δν_Cs]", .Times("9192631770"))]),
         ddef("cd·kg^-1·m^-2·s^3", [udef("[K_cd]", .Times("683"))]),
-        ddef("kg·m^2·s^-2", [udef("eV", .Times("0.0000000000000000001602176634"))]),
+        ddef("kg·m^2·s^-2", [ukdef("eV", .Times("0.0000000000000000001602176634"), "energy")]),
     ]
     quantity.Vocabulary.new(defs.view_of()) ?? quantity.Vocabulary.empty()
 }
@@ -180,6 +208,19 @@ pub fn rankine() -> quantity.Scale {
     }
 }
 
+/// The Rømer scale: degrees of 40/21 K, with 7.5 °Rø = 0 °C = 273.15 K (origin 36241/140 K).
+pub fn romer() -> quantity.Scale {
+    let f = quantity.Rat.from_i64_pair(40, 21) ?? quantity.Rat.one()
+    let u = quantity.Unit { kind: temperature(), factor: f }
+    let orig_val = quantity.Rat.from_i64_pair(36241, 140) ?? quantity.Rat.zero()
+    let orig = quantity.Quantity.normal_of(temperature(), orig_val)
+    quantity.Scale {
+        unit: u,
+        origin: orig,
+        symbol: "°Rø",
+    }
+}
+
 /// Convert a nanosecond offset (exact i64) to a time Quantity in nanoseconds.
 pub fn from_nanos(ns: i64) -> quantity.Quantity {
     quantity.Quantity.make(quantity.Decimal.from_i64(ns), nanosecond())
@@ -195,7 +236,7 @@ pub fn to_nanos(q: quantity.Quantity) -> i64 fails { quantity.Undefined } {
         fail .OutOfRange
     }
     match n.num.to_i64() {
-        .Some(v) => v,
-        .None => fail .OutOfRange,
+        .Some(v) if v != std.i64.MIN => v,
+        _ => fail .OutOfRange,
     }
 }

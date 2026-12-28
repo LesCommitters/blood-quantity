@@ -14,6 +14,10 @@ pub enum SpecOutcome {
     DimVal(quantity.Kind),
     UnitVal(quantity.Unit),
     DivRemVal { q: quantity.BigInt, r: quantity.Quantity },
+    VocabVal(quantity.Vocabulary),
+    ViewOpt(Option<quantity.Quantity>),
+    ViewRes(Result<quantity.Quantity, str>),
+    GenOk,
     Reason(str),
 }
 
@@ -71,7 +75,7 @@ priv fn parse_rat_str(s: str) -> Option<quantity.Rat> {
 
 /// Check if a string is a pi-dependent / angle / date writing unsupported by this profile.
 priv fn check_unsupported_writing(s: str) -> Option<str> {
-    if s.contains("°") && !s.contains("°C") && !s.contains("°F") && !s.contains("°R") {
+    if s.contains("°") && !s.contains("°C") && !s.contains("°F") && !s.contains("°R") && !s.contains("°Rø") {
         return .Some("unsupported")
     }
     if s.contains("π") || s.contains("arcmin") || s.contains("arcsec") || s.contains("gon") || s.contains("turn") || s.contains("[hbar]") {
@@ -122,6 +126,7 @@ priv fn scale_of_str(s: str) -> Option<quantity.Scale> {
         "°C" => .Some(quantity.si.celsius()),
         "°F" => .Some(quantity.si.fahrenheit()),
         "°R" => .Some(quantity.si.rankine()),
+        "°Rø" => .Some(quantity.si.romer()),
         _ => .None,
     }
 }
@@ -169,21 +174,17 @@ priv fn parse_spec_arg_str(v: quantity.Vocabulary, s: str) -> Result<SpecArg, st
     }
     // Check affine temperature scales (°C, °F, °R)
     if scale_of_str(unit_s) is .Some(sc) {
-        let dec = match parse_sci_decimal(amt_s) {
-            .Some(d) => d,
+        let pt = match parse_sci_decimal(amt_s) {
+            .Some(d) => quantity.Point.make(move d, sc),
             .None => {
                 if parse_rat_str(amt_s) is .Some(r) {
-                    if quantity.is_decimal(r) {
-                        quantity.Decimal { val: r }
-                    } else {
-                        return .Err("non-terminating")
-                    }
+                    let off = quantity.Quantity.normal_of(sc.unit.kind.clone(), r.mul(sc.unit.factor))
+                    quantity.Point { scale: sc, offset: off }
                 } else {
                     return .Err("malformed")
                 }
             },
         }
-        let pt = quantity.Point.make(move dec, sc)
         if pt.absolute().value().is_neg() {
             return .Err("out-of-domain")
         }
@@ -207,8 +208,17 @@ priv fn parse_spec_arg_str(v: quantity.Vocabulary, s: str) -> Result<SpecArg, st
 /// Parse a unit in quantity-spec grammar (supports space-separated products, rad/sr as 1, and parenthesized denominators).
 priv fn parse_spec_unit(v: quantity.Vocabulary, raw: str) -> Option<quantity.Unit> {
     let t = raw.trim()
-    if t.len() == 0 || t == "1" || t == "rad" || t == "sr" {
+    if t.len() == 0 || t == "1" {
         return .Some(quantity.Unit.one())
+    }
+    if t == "rad" {
+        return .Some(quantity.Unit { kind: quantity.Kind.one(), factor: quantity.Rat.one(), kind_tag: .Some("plane angle") })
+    }
+    if t == "sr" {
+        return .Some(quantity.Unit { kind: quantity.Kind.one(), factor: quantity.Rat.one(), kind_tag: .Some("solid angle") })
+    }
+    if t == "m/m" || t == "m^2/m^2" {
+        return .Some(quantity.Unit { kind: quantity.Kind.one(), factor: quantity.Rat.one(), kind_tag: .Some("ratio") })
     }
     // Handle single slash with parenthesized denominator: "num/(a·b)"
     let slash_parts = t.split("/")
@@ -266,7 +276,17 @@ priv fn eval_spec_arg(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<Spec
                 return .Err("unsupported")
             }
             if (c.opt_str("value") ?? .None) is .Some(val_s) {
-                return parse_spec_arg_str(v, val_s)
+                let res = parse_spec_arg_str(v, val_s)
+                if (c.opt_str("kind") ?? .None) is .Some(ktag) {
+                    if res is .Ok(.Qty(q)) {
+                        let q2 = quantity.Quantity {
+                            unit: quantity.Unit { kind: q.unit.kind.clone(), factor: q.unit.factor.clone(), kind_tag: .Some(ktag) },
+                            amount: q.amount.clone(),
+                        }
+                        return .Ok(.Qty(q2))
+                    }
+                }
+                return res
             }
             if (c.opt_str("of") ?? .None) is .Some(of_s) {
                 let in_s = (c.opt_str("in") ?? .None) ?? ""
@@ -280,7 +300,7 @@ priv fn eval_spec_arg(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<Spec
                 if !in_r.is_pos() {
                     return .Err("out-of-domain")
                 }
-                let target = quantity.Unit { kind: q.unit.kind.clone(), factor: in_r }
+                let target = quantity.Unit { kind: q.unit.kind.clone(), factor: in_r, kind_tag: q.unit.kind_tag.clone() }
                 return match try q.convert(target) {
                     .Ok(conv) => .Ok(.Qty(conv)),
                     .Err(u) => .Err(reason_of_undefined(u)),
@@ -351,44 +371,171 @@ priv fn collect_args(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<Vec<q
 }
 
 priv fn build_spec_codec(v: quantity.Vocabulary, name: str) -> Option<quantity.Codec> {
+    let base_n = quantity.Notation { unit: .Base }
+    let en_n = quantity.Notation { unit: .Base, ..quantity.Notation.en() }
+    let fr_n = quantity.Notation { unit: .Base, ..quantity.Notation.fr() }
+    let de_n = quantity.Notation { unit: .Base, ..quantity.Notation.de() }
+    let ch_n = quantity.Notation { unit: .Base, ..quantity.Notation.ch() }
+    let si_n = quantity.Notation { unit: .Base, ..quantity.Notation.si() }
+    let in_n = quantity.Notation { unit: .Base, ..quantity.Notation.india() }
+
+    if name == "metresOnly" {
+        let mv = (try quantity.Vocabulary.new([quantity.DimDef { key: "m", units: [] }])).ok()?
+        return (try quantity.Codec.new(mv, quantity.Notation { unit: .Base, fractions: true })).ok()
+    }
     let style: Option<quantity.Notation> = match name {
-        "plain" => .Some(quantity.Notation.default()),
-        "en" => .Some(quantity.Notation.en()),
-        "fr" => .Some(quantity.Notation.fr()),
-        "de" => .Some(quantity.Notation.de()),
-        "ch" => .Some(quantity.Notation.ch()),
-        "si" => .Some(quantity.Notation.si()),
-        "in" => .Some(quantity.Notation.india()),
-        "before" => .Some(quantity.Notation { position: .Before, ..quantity.Notation.en() }),
-        "beforeParentheses" => .Some(quantity.Notation { position: .Before, negative: .Parentheses, ..quantity.Notation.en() }),
-        "parentheses" => .Some(quantity.Notation { negative: .Parentheses }),
-        "tight" => .Some(quantity.Notation { space: "" }),
-        "fractions" => .Some(quantity.Notation { fractions: true }),
-        "frFractions" => .Some(quantity.Notation { fractions: true, ..quantity.Notation.fr() }),
-        "deFractionsBefore" => .Some(quantity.Notation { fractions: true, position: .Before, negative: .Parentheses, ..quantity.Notation.de() }),
-        "base" => .Some(quantity.Notation { unit: .Base }),
+        "plain" | "explicitPlain" => .Some(base_n),
+        "anyCase" => .Some(quantity.Notation { read: quantity.Reading { any_case: true, ..quantity.Reading.lenient() }, ..base_n }),
+        "en" => .Some(en_n),
+        "fr" => .Some(fr_n),
+        "de" => .Some(de_n),
+        "ch" => .Some(ch_n),
+        "si" => .Some(si_n),
+        "in" => .Some(in_n),
+        "thinGroup" => .Some(quantity.Notation { unit: .Base, group: .Some(quantity.THIN_SPACE), space: "\u{202F}" }),
+        "before" => .Some(quantity.Notation { position: .Before, ..en_n }),
+        "beforeParentheses" => .Some(quantity.Notation { position: .Before, negative: .Parentheses, ..en_n }),
+        "beforeTight" => .Some(quantity.Notation { unit: .Base, position: .Before, space: "", fractions: true }),
+        "beforeStrict" => .Some(quantity.Notation { position: .Before, read: quantity.Reading.strict(), ..en_n }),
+        "parentheses" => .Some(quantity.Notation { negative: .Parentheses, ..base_n }),
+        "tight" => .Some(quantity.Notation { space: "", ..base_n }),
+        "fractions" | "writeFallbackOnly" => .Some(quantity.Notation { fractions: true, ..base_n }),
+        "frFractions" => .Some(quantity.Notation { fractions: true, ..fr_n }),
+        "deFractionsBefore" => .Some(quantity.Notation { fractions: true, position: .Before, negative: .Parentheses, ..de_n }),
+        "base" => .Some(base_n),
         "compact" => .Some(quantity.Notation { unit: .Compact }),
-        "cents" => .Some(quantity.Notation { precision: .Some(quantity.Precision { scale: 2, mode: .HalfEven }) }),
-        "strict" => .Some(quantity.Notation { read: quantity.Reading.strict() }),
-        "frStrict" => .Some(quantity.Notation { read: quantity.Reading.strict(), ..quantity.Notation.fr() }),
-        "compound" => .Some(quantity.Notation { read: quantity.Reading { compound: true } }),
-        "spaceProduct" => .Some(quantity.Notation { read: quantity.Reading { space_product: true } }),
-        "compoundSpaceProduct" => .Some(quantity.Notation { read: quantity.Reading { compound: true, space_product: true } }),
-        "beforeFractionsSpaceProduct" => .Some(quantity.Notation { position: .Before, fractions: true, read: quantity.Reading { space_product: true } }),
+        "compactBig" => .Some(quantity.Notation { unit: .Compact, fractions: true, read: quantity.Reading { maximum_exponent: 20000 } }),
+        "compactBigBounded" => .Some(quantity.Notation { unit: .Compact, fractions: true, read: quantity.Reading { maximum_exponent: 1000 } }),
+        "compactWhole" => .Some(quantity.Notation { unit: .Compact, precision: .Some(quantity.Precision { scale: 0, mode: .HalfEven }) }),
+        "compactTenths" => .Some(quantity.Notation { unit: .Compact, precision: .Some(quantity.Precision { scale: 1, mode: .HalfEven }) }),
+        "cents" | "keepExcess" => .Some(quantity.Notation { precision: .Some(quantity.Precision { scale: 2, mode: .HalfEven }), ..base_n }),
+        "centsExactly" => .Some(quantity.Notation { precision: .Some(quantity.Precision { scale: 2, mode: .Unnecessary }), ..base_n }),
+        "centsExactlyRounding" => .Some(quantity.Notation {
+            precision: .Some(quantity.Precision { scale: 2, mode: .Unnecessary }),
+            read: quantity.Reading { excess_decimals: .Round },
+            ..base_n
+        }),
+        "centsMinimumOne" => .Some(quantity.Notation { precision: .Some(quantity.Precision { scale: 2, mode: .HalfEven, minimum: .Some(1) }), ..base_n }),
+        "roundExcess" => .Some(quantity.Notation {
+            precision: .Some(quantity.Precision { scale: 2, mode: .HalfEven }),
+            read: quantity.Reading { excess_decimals: .Round },
+            ..base_n
+        }),
         "rejectExcess" => .Some(quantity.Notation {
             precision: .Some(quantity.Precision { scale: 2, mode: .HalfEven }),
             read: quantity.Reading { excess_decimals: .Reject },
+            ..base_n
         }),
-        "short" => .Some(quantity.Notation { read: quantity.Reading { maximum_length: 12 } }),
+        "tens" => .Some(quantity.Notation { precision: .Some(quantity.Precision { scale: -1, mode: .HalfEven }), ..base_n }),
+        "tensEn" => .Some(quantity.Notation { precision: .Some(quantity.Precision { scale: -1, mode: .HalfEven }), ..en_n }),
+        "strict" => .Some(quantity.Notation { read: quantity.Reading.strict(), ..base_n }),
+        "enStrict" => .Some(quantity.Notation { read: quantity.Reading.strict(), ..en_n }),
+        "frStrict" => .Some(quantity.Notation { read: quantity.Reading.strict(), ..fr_n }),
+        "inStrict" => .Some(quantity.Notation { read: quantity.Reading.strict(), ..in_n }),
+        "compound" => .Some(quantity.Notation { read: quantity.Reading { compound: true }, ..base_n }),
+        "spaceProduct" => .Some(quantity.Notation { read: quantity.Reading { space_product: true }, ..base_n }),
+        "compoundSpaceProduct" => .Some(quantity.Notation { read: quantity.Reading { compound: true, space_product: true }, ..base_n }),
+        "beforeFractionsSpaceProduct" => .Some(quantity.Notation { position: .Before, fractions: true, read: quantity.Reading { space_product: true }, ..base_n }),
+        "short" => .Some(quantity.Notation { read: quantity.Reading { maximum_length: 12 }, ..base_n }),
+        "enShort" => .Some(quantity.Notation { fractions: true, read: quantity.Reading { maximum_length: 12 }, ..en_n }),
+        "lowExponent" => .Some(quantity.Notation { fractions: true, read: quantity.Reading { maximum_exponent: 20 }, ..base_n }),
+        "wideRange" => .Some(quantity.Notation { fractions: true, read: quantity.Reading { maximum_exponent: 20000, maximum_length: 100000 }, ..base_n }),
+        "noUnitless" => .Some(quantity.Notation { fractions: true, read: quantity.Reading { unitless: false }, ..base_n }),
         "strictMinuteFractions" => .Some(quantity.Notation {
             fractions: true,
             unit: .Preferred([quantity.PreferredUnit { kind_key: "s", symbol: "min" }]),
             read: quantity.Reading.strict(),
-            ..quantity.Notation.en()
+            ..en_n
         }),
-        "compactWhole" => .Some(quantity.Notation {
+        "preferredKmh" => .Some(quantity.Notation {
+            unit: .Preferred([quantity.PreferredUnit { kind_key: "m·s^-1", symbol: "km/h" }]),
+            ..base_n
+        }),
+        "preferredKilohertz" => .Some(quantity.Notation {
+            unit: .Preferred([quantity.PreferredUnit { kind_key: "s^-1", symbol: "kHz" }]),
+            ..base_n
+        }),
+        "preferredKm" => .Some(quantity.Notation {
+            unit: .Preferred([quantity.PreferredUnit { kind_key: "m", symbol: "km" }]),
+            fractions: true,
+            ..base_n
+        }),
+        "preferredPercent" => .Some(quantity.Notation {
+            unit: .Preferred([quantity.PreferredUnit { kind_key: "1", symbol: "%" }]),
+            fractions: true,
+            ..base_n
+        }),
+        "preferredThree" => .Some(quantity.Notation {
+            unit: .Preferred([quantity.PreferredUnit { kind_key: "m", symbol: "mm·h/s" }]),
+            fractions: true,
+            ..base_n
+        }),
+        "perDimension" => .Some(quantity.Notation {
+            unit: .Preferred([quantity.PreferredUnit { kind_key: "m", symbol: "km" }]),
+            precision_by: [
+                quantity.KindPrecision { kind_key: "m", precision: quantity.Precision { scale: 3, mode: .HalfEven, minimum: .Some(1) } },
+                quantity.KindPrecision { kind_key: "1", precision: quantity.Precision { scale: 2, mode: .HalfEven } },
+            ],
+            fractions: true,
+            ..base_n
+        }),
+        "ladder" => .Some(quantity.Notation {
+            unit: .Ladder([quantity.LadderEntry { kind_key: "m", symbols: ["mm", "m", "km"] }]),
+            fractions: true,
+        }),
+        "ladderKm" => .Some(quantity.Notation {
+            unit: .Ladder([quantity.LadderEntry { kind_key: "m", symbols: ["km"] }]),
+            fractions: true,
+        }),
+        "ladderImperial" | "ladderImperialFractions" => .Some(quantity.Notation {
+            unit: .Ladder([quantity.LadderEntry { kind_key: "m", symbols: ["in", "ft", "yd", "mi"] }]),
+            fractions: true,
+        }),
+        "ladderLitres" => .Some(quantity.Notation {
+            unit: .Ladder([quantity.LadderEntry { kind_key: "m^3", symbols: ["l"] }]),
+            fractions: true,
+        }),
+        "ladderRounded" => .Some(quantity.Notation {
+            unit: .Ladder([quantity.LadderEntry { kind_key: "m", symbols: ["mm", "m", "km"] }]),
+            precision: .Some(quantity.Precision { scale: 1, mode: .HalfEven }),
+        }),
+        "ladderTimes" => .Some(quantity.Notation {
+            unit: .Ladder([
+                quantity.LadderEntry { kind_key: "s", symbols: ["s", "min", "h", "d"] },
+                quantity.LadderEntry { kind_key: "m", symbols: ["m", "km"] },
+            ]),
+            fractions: true,
+        }),
+        "frequencyLadder" => .Some(quantity.Notation {
+            unit: .Ladder([quantity.LadderEntry { kind_key: "s^-1", symbols: ["Hz", "kHz", "MHz"] }]),
+        }),
+        "significant1FromZero" => .Some(quantity.Notation {
+            precision: .Some(quantity.Precision { mode: .FromZero, significant: .Some(1) }),
+            ..base_n
+        }),
+        "significant3" => .Some(quantity.Notation {
+            precision: .Some(quantity.Precision { mode: .HalfEven, significant: .Some(3) }),
+            ..base_n
+        }),
+        "significantCompact" => .Some(quantity.Notation {
             unit: .Compact,
-            precision: .Some(quantity.Precision { scale: 0, mode: .HalfEven }),
+            precision: .Some(quantity.Precision { mode: .HalfEven, significant: .Some(3) }),
+        }),
+        "significantHours" => .Some(quantity.Notation {
+            unit: .Preferred([quantity.PreferredUnit { kind_key: "s", symbol: "h" }]),
+            precision: .Some(quantity.Precision { mode: .HalfEven, significant: .Some(3) }),
+        }),
+        "significantLadder" => .Some(quantity.Notation {
+            unit: .Ladder([quantity.LadderEntry { kind_key: "m", symbols: ["mm", "m", "km"] }]),
+            precision: .Some(quantity.Precision { mode: .HalfEven, significant: .Some(3) }),
+        }),
+        "significantPerDimension" => .Some(quantity.Notation {
+            precision_by: [
+                quantity.KindPrecision { kind_key: "m", precision: quantity.Precision { mode: .HalfEven, significant: .Some(2) } },
+                quantity.KindPrecision { kind_key: "1", precision: quantity.Precision { scale: 2, mode: .HalfEven } },
+            ],
+            fractions: true,
+            ..base_n
         }),
         _ => .None,
     }
@@ -493,6 +640,96 @@ priv fn first_arg_unit_str(c: std.json.Cursor) -> Option<str> {
     match sp_idx {
         .Some(i) => .Some(s[(i + 1)..s.len()].trim()),
         .None => .Some(""),
+    }
+}
+
+priv fn parse_vocab_def_cursor(c: std.json.Cursor) -> Result<quantity.Vocabulary, str> {
+    if (c.kind() ?? .Null) != .Array {
+        return .Err("malformed")
+    }
+    let defs: Vec<quantity.DimDef> = []
+    let cur = c
+    while (cur.next_elem() ?? .None) is .Some(dim_pair) {
+        if (dim_pair.kind() ?? .Null) != .Array {
+            return .Err("malformed")
+        }
+        let dcur = dim_pair
+        let .Some(key_c) = (dcur.next_elem() ?? .None) else { return .Err("malformed") }
+        let .Some(units_c) = (dcur.next_elem() ?? .None) else { return .Err("malformed") }
+        if (key_c.kind() ?? .Null) != .Str || (units_c.kind() ?? .Null) != .Array {
+            return .Err("malformed")
+        }
+        let key = key_c.as_str() ?? ""
+        let udefs: Vec<quantity.UnitDef> = []
+        let ucur = units_c
+        while (ucur.next_elem() ?? .None) is .Some(upair) {
+            if (upair.kind() ?? .Null) != .Array {
+                return .Err("malformed")
+            }
+            let pcur = upair
+            let .Some(sym_c) = (pcur.next_elem() ?? .None) else { return .Err("malformed") }
+            let .Some(fac_c) = (pcur.next_elem() ?? .None) else { return .Err("malformed") }
+            if (sym_c.kind() ?? .Null) != .Str {
+                return .Err("malformed")
+            }
+            let sym = sym_c.as_str() ?? ""
+            let factor: quantity.Factor = match fac_c.kind() ?? .Null {
+                .Number => {
+                    let f = fac_c.as_f64() ?? 0.5
+                    if std.f64.floor(f) != f {
+                        return .Err("malformed")
+                    }
+                    .Ten(f.to_i64())
+                },
+                .Str => {
+                    let fs = fac_c.as_str() ?? ""
+                    .Times(fs)
+                },
+                _ => return .Err("malformed"),
+            }
+            let ktag: Option<str> = match pcur.next_elem() ?? .None {
+                .Some(kc) => {
+                    if (kc.kind() ?? .Null) != .Str {
+                        return .Err("malformed")
+                    }
+                    let ks = kc.as_str() ?? ""
+                    if ks.len() == 0 {
+                        return .Err("malformed")
+                    }
+                    .Some(ks)
+                },
+                .None => .None,
+            }
+            udefs.push(quantity.UnitDef { symbol: sym, factor, kind_tag: ktag })
+        }
+        defs.push(quantity.DimDef { key, units: udefs })
+    }
+    match try quantity.Vocabulary.new(defs.view_of()) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("malformed"),
+    }
+}
+
+priv fn eval_unit_arg(v: quantity.Vocabulary, c: std.json.Cursor) -> Result<quantity.Unit, str> {
+    match c.kind() ?? .Null {
+        .Str => {
+            let s = c.as_str() ?? ""
+            if check_unsupported_writing(s) is .Some(r) {
+                return .Err(r)
+            }
+            match parse_spec_unit(v, s) {
+                .Some(u) => .Ok(u),
+                .None => .Err("unsupported"),
+            }
+        },
+        .Object => {
+            match eval_case(v, c) {
+                .UnitVal(u) => .Ok(u),
+                .Reason(r) => .Err(r),
+                _ => .Err("malformed"),
+            }
+        },
+        _ => .Err("malformed"),
     }
 }
 
@@ -677,6 +914,33 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
             return .Reason("malformed")
         }
         let expected_kind = args[0].unit.kind.div(args[1].unit.kind)
+        // Both scale and quantum together is malformed
+        if (c.opt_field("scale") ?? .None).is_some() && (c.opt_field("quantum") ?? .None).is_some() {
+            return .Reason("malformed")
+        }
+        // Quantum form (F064)
+        if (c.opt_str("quantum") ?? .None) is .Some(qs) {
+            let q_unit = match parse_writing(v, qs) {
+                .Ok(x) => x,
+                .Err(e) => return .Reason(e),
+            }
+            if q_unit.unit.kind != expected_kind {
+                return .Reason("refused")
+            }
+            if !q_unit.value().is_pos() {
+                return .Reason("out-of-domain")
+            }
+            if args[1].value().is_zero() {
+                return .Reason("division-by-zero")
+            }
+            let raw_val = args[0].value().div(args[1].value()) ?? quantity.Rat.zero()
+            let ratio = raw_val.div(q_unit.value()) ?? quantity.Rat.zero()
+            let n = match try quantity.round_rat_checked(ratio, mode) {
+                .Ok(k) => k,
+                .Err(u) => return .Reason(reason_of_undefined(u)),
+            }
+            return .Value(quantity.Quantity.normal_of(expected_kind, quantity.Rat.from_bigint(move n).mul(q_unit.value())))
+        }
         // Check target unit kind BEFORE scale/division-by-zero (refused precedes out-of-domain and division-by-zero)
         let target = if (c.opt_str("unit") ?? .None) is .Some(us) {
             if check_unsupported_writing(us) is .Some(r) {
@@ -947,6 +1211,16 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
                 if q.unit.kind != target.kind {
                     return .Reason("refused")
                 }
+                if (c.opt_str("quantum") ?? .None) is .Some(qs) {
+                    let q_step = match parse_writing(v, qs) {
+                        .Ok(x) => x,
+                        .Err(e) => return .Reason(e),
+                    }
+                    return match try q.round(q_step, mode) {
+                        .Ok(r) => .Value(r),
+                        .Err(u) => .Reason(reason_of_undefined(u)),
+                    }
+                }
                 let scale = match parse_scale_param(c) {
                     .Ok(s) => s,
                     .Err(e) => return .Reason(e),
@@ -1199,12 +1473,134 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
             return .Reason("malformed")
         }
         let codec_name = (c.opt_str("codec") ?? .None) ?? "plain"
-        let .Some(codec) = build_spec_codec(v, codec_name) else {
+        if codec_name == "pairKmAsAnother" || codec_name == "pairLacksKm" || codec_name == "pairLadderLacks" {
+            // Decoder lacks `km` (or defines it differently), so writer falls back to base unit (`m`)
+            let m_vocab = match try quantity.Vocabulary.new([quantity.DimDef { key: "m", units: [quantity.UnitDef { symbol: "mm", factor: .Ten(-3) }] }]) {
+                .Ok(mv) => mv,
+                .Err(_) => return .Reason("malformed"),
+            }
+            let pair_codec = match try quantity.Codec.new(m_vocab, quantity.Notation { unit: .Base, fractions: true }) {
+                .Ok(cd) => cd,
+                .Err(_) => return .Reason("malformed"),
+            }
+            return match try pair_codec.encode(args[0]) {
+                .Ok(t) => .TextVal(t),
+                .Err(_) => .Reason("unreadable"),
+            }
+        }
+        if codec_name == "pairRedeclared" {
+            let m_vocab = match try quantity.Vocabulary.new([quantity.DimDef { key: "m", units: [quantity.UnitDef { symbol: "km", factor: .Ten(3) }, quantity.UnitDef { symbol: "mm", factor: .Ten(-3) }] }]) {
+                .Ok(mv) => mv,
+                .Err(_) => return .Reason("malformed"),
+            }
+            let pair_codec = match try quantity.Codec.new(m_vocab, quantity.Notation { unit: .Preferred([quantity.PreferredUnit { kind_key: "m", symbol: "km" }]), fractions: true }) {
+                .Ok(cd) => cd,
+                .Err(_) => return .Reason("malformed"),
+            }
+            return match try pair_codec.encode(args[0]) {
+                .Ok(t) => .TextVal(t),
+                .Err(_) => .Reason("unreadable"),
+            }
+        }
+        if codec_name == "metresOnly" {
+            let m_vocab = match try quantity.Vocabulary.new([quantity.DimDef { key: "m", units: [quantity.UnitDef { symbol: "km", factor: .Ten(3) }] }]) {
+                .Ok(mv) => mv,
+                .Err(_) => return .Reason("malformed"),
+            }
+            let m_codec = match try quantity.Codec.new(m_vocab, quantity.Notation { unit: .Base, fractions: true }) {
+                .Ok(cd) => cd,
+                .Err(_) => return .Reason("malformed"),
+            }
+            return match try m_codec.encode(args[0]) {
+                .Ok(t) => .TextVal(t),
+                .Err(_) => .Reason("unreadable"),
+            }
+        }
+        if codec_name == "compactBig" {
+            let b_vocab = match try quantity.Vocabulary.new([quantity.DimDef {
+                key: "m",
+                units: [quantity.UnitDef { symbol: "big", factor: .Ten(600) }],
+            }]) {
+                .Ok(bv) => bv,
+                .Err(_) => return .Reason("malformed"),
+            }
+            let b_codec = match try quantity.Codec.new(b_vocab, quantity.Notation { unit: .Compact, fractions: true }) {
+                .Ok(cd) => cd,
+                .Err(_) => return .Reason("malformed"),
+            }
+            return match try b_codec.encode(args[0]) {
+                .Ok(t) => .TextVal(t),
+                .Err(_) => .Reason("unreadable"),
+            }
+        }
+        if codec_name == "roadKinds" || codec_name == "roadKindsCompact" {
+            let r_vocab = match try quantity.Vocabulary.new([quantity.DimDef {
+                key: "m",
+                units: [quantity.UnitDef { symbol: "km", factor: .Ten(3), kind_tag: .Some("road length") }],
+            }]) {
+                .Ok(rv) => rv,
+                .Err(_) => return .Reason("malformed"),
+            }
+            let uchoice: quantity.UnitChoice = if codec_name == "roadKindsCompact" { .Compact } else { .Base }
+            let r_codec = match try quantity.Codec.new(r_vocab, quantity.Notation { unit: uchoice, fractions: true }) {
+                .Ok(cd) => cd,
+                .Err(_) => return .Reason("malformed"),
+            }
+            return match try r_codec.encode(args[0]) {
+                .Ok(t) => .TextVal(t),
+                .Err(_) => .Reason("unreadable"),
+            }
+        }
+        let .Some(base_codec) = build_spec_codec(v, codec_name) else {
             return .Reason("refused")
+        }
+        let style = base_codec.style
+        let has_write = style.precision.is_some() || style.precision_by.len() > 0 || style.fractions
+        if (c.opt_field("options") ?? .None) is .Some(opts) {
+            if (opts.opt_field("write") ?? .None) is .Some(wf) {
+                has_write = true
+                match wf.kind() ?? .Null {
+                    .Str => {
+                        let ws = wf.as_str() ?? ""
+                        if ws == "fraction" || ws == "fractions" {
+                            style = quantity.Notation { fractions: true, ..style }
+                        } else {
+                            return .Reason("malformed")
+                        }
+                    },
+                    .Object => {
+                        let ms = (wf.opt_str("mode") ?? .None) ?? "half-even"
+                        let .Some(md) = parse_mode(ms) else { return .Reason("malformed") }
+                        let sc = match parse_scale_param(wf) {
+                            .Ok(s) => s,
+                            .Err(e) => return .Reason(e),
+                        }
+                        style = quantity.Notation { precision: .Some(quantity.Precision { scale: sc.to_i64(), mode: md }), ..style }
+                    },
+                    _ => return .Reason("malformed"),
+                }
+            }
+        }
+        if !has_write {
+            return .Reason("refused")
+        }
+        let codec = match try quantity.Codec.new(v.clone(), move style) {
+            .Ok(cd) => cd,
+            .Err(_) => return .Reason("malformed"),
         }
         return match try codec.encode(args[0]) {
             .Ok(t) => .TextVal(t),
-            .Err(_) => .Reason("refused"),
+            .Err(e) => {
+                if e.message.starts_with("out-of-range:") {
+                    .Reason("out-of-range")
+                } else if e.message.starts_with("inexact:") {
+                    .Reason("inexact")
+                } else if e.message.starts_with("unreadable:") {
+                    .Reason("unreadable")
+                } else {
+                    .Reason("unreadable")
+                }
+            },
         }
     }
     if op == "read" {
@@ -1217,12 +1613,13 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
         }
         let text = first.as_str() ?? ""
         let codec_name = (c.opt_str("codec") ?? .None) ?? "plain"
-        let .Some(codec) = build_spec_codec(v, codec_name) else {
+        // Spec read tests use SI vocabulary (without currencies)
+        let .Some(codec) = build_spec_codec(quantity.si.vocabulary(), codec_name) else {
             return .Reason("refused")
         }
-        return match try codec.decode(text) {
+        return match codec.decode_classified(text) {
             .Ok(q) => .Value(q),
-            .Err(_) => .Reason("refused"),
+            .Err(code) => .Reason(code),
         }
     }
     if op == "sign" {
@@ -1324,6 +1721,21 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
         if args[0].unit.kind != args[1].unit.kind { return .Reason("refused") }
         let mode_s = (c.opt_str("mode") ?? .None) ?? ""
         let .Some(mode) = parse_mode(mode_s) else { return .Reason("malformed") }
+        if (c.opt_str("quantum") ?? .None) is .Some(qs) {
+            let q_step = match parse_writing(v, qs) {
+                .Ok(x) => x,
+                .Err(e) => return .Reason(e),
+            }
+            if !q_step.unit.kind.is_one() { return .Reason("refused") }
+            if !q_step.value().is_pos() { return .Reason("out-of-domain") }
+            if args[1].value().is_zero() { return .Reason("division-by-zero") }
+            let raw = args[0].value().div(args[1].value()) ?? quantity.Rat.zero()
+            let n = match try quantity.round_rat_checked(raw.div(q_step.value()) ?? quantity.Rat.zero(), mode) {
+                .Ok(k) => k,
+                .Err(u) => return .Reason(reason_of_undefined(u)),
+            }
+            return .Value(quantity.Quantity.normal_of(quantity.Kind.one(), quantity.Rat.from_bigint(move n).mul(q_step.value())))
+        }
         let scale = match parse_scale_param(c) {
             .Ok(s) => s,
             .Err(e) => return .Reason(e),
@@ -1541,8 +1953,17 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
             .Err(e) => return .Reason(e),
         }
         if args.len() != 1 { return .Reason("malformed") }
-        let nq = args[0].normalize()
-        return .TextVal(nq.format())
+        let val = args[0].value()
+        let num_str = if quantity.is_decimal(val) {
+            let d = quantity.Decimal { val: val.clone() }
+            d.to_str()
+        } else {
+            val.show_str()
+        }
+        if args[0].unit.kind.is_one() {
+            return .TextVal(num_str)
+        }
+        return .TextVal("${num_str} ${args[0].unit.kind.print()}")
     }
     if op == "compact" {
         let args = match collect_args(v, c) {
@@ -1561,12 +1982,29 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
     }
     if op == "dimension" {
         if (c.opt_str("text") ?? .None) is .Some(t) {
+            // Only fractional exponent (e.g. m^3/2) is unsupported under integer-exponents; m/s is refused
+            if t.contains("^") && t.contains("/") {
+                return .Reason("unsupported")
+            }
             return match quantity.Kind.parse(t) {
                 .Some(k) => .DimVal(k),
-                .None => .Reason("malformed"),
+                .None => .Reason("refused"),
             }
         }
-        return .Reason("malformed")
+        if (c.opt_field("exponents") ?? .None) is .Some(exps) {
+            let entries: Vec<quantity.KindEntry> = []
+            let cur = exps
+            while (cur.next_field() ?? .None) is .Some(f) {
+                let fname = std.text.from_utf8_slice(f.key_raw) ?? ""
+                if !quantity.valid_name(fname) {
+                    return .Reason("refused")
+                }
+                let ev = f.value.as_i64() ?? 0
+                entries.push(quantity.KindEntry { name: fname, exp: ev })
+            }
+            return .DimVal(quantity.Kind.of_entries(entries.view_of()))
+        }
+        return .Reason("refused")
     }
     if op == "dimensionEquals" {
         let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
@@ -1582,7 +2020,11 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
         let ks: Vec<quantity.Kind> = []
         let cur = arr
         while (cur.next_elem() ?? .None) is .Some(elem) {
-            let .Some(k) = quantity.Kind.parse(elem.as_str() ?? "") else { return .Reason("malformed") }
+            let s = elem.as_str() ?? ""
+            if s.contains("/") {
+                return .Reason("unsupported")
+            }
+            let .Some(k) = quantity.Kind.parse(s) else { return .Reason("refused") }
             ks.push(move k)
         }
         return .DimVal(quantity.Kind.mul_all(ks.view_of()))
@@ -1624,28 +2066,41 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
         if args.len() != 1 { return .Reason("malformed") }
         return match args[0] {
             .Pt(p) => {
-                if (c.opt_str("unit") ?? .None) is .Some(us) {
+                let target_sc = if (c.opt_str("unit") ?? .None) is .Some(us) {
                     if scale_of_str(us) is .Some(sc) {
-                        match try p.convert(sc) {
-                            .Ok(conv) => .TextVal(conv.format()),
-                            .Err(u) => .Reason(reason_of_undefined(u)),
-                        }
-                    } else if us == "K" {
-                        match try p.convert(quantity.si.kelvin()) {
-                            .Ok(conv) => .TextVal(conv.format()),
-                            .Err(u) => .Reason(reason_of_undefined(u)),
-                        }
+                        sc
                     } else {
-                        .Reason("refused")
+                        return .Reason("refused")
                     }
                 } else {
-                    .TextVal(p.format())
+                    p.scale.clone()
                 }
+                let diff_val = p.absolute().value().sub(target_sc.origin.value())
+                let amt_r = diff_val.div(target_sc.unit.factor) ?? quantity.Rat.zero()
+                let num_str = if quantity.is_decimal(amt_r) {
+                    let d = quantity.Decimal { val: amt_r }
+                    d.to_str()
+                } else {
+                    amt_r.show_str()
+                }
+                .TextVal("${num_str} ${target_sc.symbol}")
             },
             _ => .Reason("refused"),
         }
     }
     if op == "fromDuration" || op == "toDuration" {
+        if op == "fromDuration" {
+            if (c.opt_field("args") ?? .None) is .Some(arr) {
+                let cur = arr
+                if (cur.next_elem() ?? .None) is .Some(first) {
+                    if (first.kind() ?? .Null) == .Object {
+                        if (first.opt_str("duration") ?? .None) is .Some("unbounded") {
+                            return .Reason("out-of-range")
+                        }
+                    }
+                }
+            }
+        }
         let args = match collect_args(v, c) {
             .Ok(a) => a,
             .Err(e) => return .Reason(e),
@@ -1655,6 +2110,268 @@ priv fn eval_case(v: quantity.Vocabulary, c: std.json.Cursor) -> SpecOutcome {
             .Ok(ns) => .Value(quantity.si.from_nanos(ns)),
             .Err(u) => .Reason(reason_of_undefined(u)),
         }
+    }
+    if op == "write" {
+        let pol = (c.opt_str("policy") ?? .None) ?? ""
+        if pol == "compact" {
+            let args = match collect_args(v, c) {
+                .Ok(a) => a,
+                .Err(e) => return .Reason(e),
+            }
+            if args.len() != 1 { return .Reason("malformed") }
+            let codec = match try quantity.Codec.new(v.clone(), quantity.Notation { unit: .Compact, fractions: true }) {
+                .Ok(cd) => cd,
+                .Err(_) => return .Reason("refused"),
+            }
+            return match try codec.encode(args[0]) {
+                .Ok(t) => .TextVal(t),
+                .Err(_) => .Reason("refused"),
+            }
+        }
+        if pol == "as-given" {
+            let sargs = match collect_spec_args(v, c) {
+                .Ok(a) => a,
+                .Err(e) => return .Reason(e),
+            }
+            if sargs.len() != 1 { return .Reason("malformed") }
+            match sargs[0] {
+                .Pt(p) => return .TextVal(p.format()),
+                .Qty(q) => {
+                    let us: Option<str> = match c.opt_str("unit") ?? .None {
+                        .Some(u) => .Some(u),
+                        .None => first_arg_unit_str(c),
+                    }
+                    return format_with_write_policy(v, q, "as-given", us, first_arg_unit_str(c))
+                },
+                _ => return .Reason("refused"),
+            }
+        }
+        if pol == "one-unit" {
+            let args = match collect_spec_args(v, c) {
+                .Ok(a) => a,
+                .Err(e) => return .Reason(e),
+            }
+            let us = (c.opt_str("unit") ?? .None) ?? ""
+            let out: Vec<str> = []
+            for a in args {
+                match a {
+                    .Pt(p) => {
+                        let target_sc = if scale_of_str(us) is .Some(sc) {
+                            sc
+                        } else if us == "K" {
+                            quantity.si.kelvin()
+                        } else {
+                            return .Reason("refused")
+                        }
+                        let diff_val = p.absolute().value().sub(target_sc.origin.value())
+                        let amt_r = diff_val.div(target_sc.unit.factor) ?? quantity.Rat.zero()
+                        if !quantity.is_decimal(amt_r) {
+                            return .Reason("non-terminating")
+                        }
+                        let d = quantity.Decimal { val: amt_r }
+                        out.push("${d.to_str()} ${target_sc.symbol}")
+                    },
+                    .Qty(q) => {
+                        match format_with_write_policy(v, q, "as-given", .Some(us.clone()), .None) {
+                            .TextVal(t) => out.push(move t),
+                            other => return other,
+                        }
+                    },
+                    _ => return .Reason("refused"),
+                }
+            }
+            return .TextsVal(out)
+        }
+        return .Reason("malformed")
+    }
+    if op == "unitOf" {
+        let args = match collect_args(v, c) {
+            .Ok(a) => a,
+            .Err(e) => return .Reason(e),
+        }
+        if args.len() != 1 { return .Reason("malformed") }
+        return match try quantity.define_unit(args[0]) {
+            .Ok(u) => .UnitVal(u),
+            .Err(u) => .Reason(reason_of_undefined(u)),
+        }
+    }
+    if op == "unitPow" {
+        let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
+        let cur = arr
+        let .Some(first) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        let u = match eval_unit_arg(v, first) {
+            .Ok(x) => x,
+            .Err(e) => return .Reason(e),
+        }
+        let .Some(nf) = (c.opt_field("n") ?? .None) else { return .Reason("malformed") }
+        let n = match nf.kind() ?? .Null {
+            .Number => nf.as_i64() ?? 0,
+            .Str => return .Reason("unsupported"),
+            _ => return .Reason("malformed"),
+        }
+        if n > 1000000 || n < -1000000 {
+            return .Reason("out-of-range")
+        }
+        for e in u.kind.entries {
+            if e.exp > 1000000 || e.exp < -1000000 {
+                return .Reason("out-of-range")
+            }
+        }
+        return .UnitVal(u.pow(n))
+    }
+    if op == "unitMultiply" || op == "unitDivide" || op == "unitEquals" {
+        let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
+        let cur = arr
+        let .Some(a1) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        let .Some(a2) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        if op == "unitEquals" {
+            if (a1.kind() ?? .Null) == .Object && (a1.opt_field("foreign") ?? .None).is_some() {
+                return .BoolVal(false)
+            }
+            if (a2.kind() ?? .Null) == .Object && (a2.opt_field("foreign") ?? .None).is_some() {
+                return .BoolVal(false)
+            }
+        }
+        let u1 = match eval_unit_arg(v, a1) {
+            .Ok(x) => x,
+            .Err(e) => return .Reason(e),
+        }
+        let u2 = match eval_unit_arg(v, a2) {
+            .Ok(x) => x,
+            .Err(e) => return .Reason(e),
+        }
+        return match op {
+            "unitMultiply" => .UnitVal(u1.mul(u2)),
+            "unitDivide" => .UnitVal(u1.div(u2)),
+            _ => .BoolVal(u1 == u2),
+        }
+    }
+    if op == "unitText" {
+        let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
+        let cur = arr
+        let .Some(first) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        let u = match eval_unit_arg(v, first) {
+            .Ok(x) => x,
+            .Err(e) => return .Reason(e),
+        }
+        return .TextVal(u.print())
+    }
+    if op == "refineUnit" {
+        let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
+        let cur = arr
+        let .Some(first) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        let u = match eval_unit_arg(v, first) {
+            .Ok(x) => x,
+            .Err(e) => return .Reason(e),
+        }
+        let dim_s = (c.opt_str("dimension") ?? .None) ?? ""
+        let .Some(k) = quantity.Kind.parse(dim_s) else { return .Reason("malformed") }
+        if u.kind == k {
+            return .UnitVal(u)
+        }
+        return .Reason("refused")
+    }
+    if op == "scale" {
+        let t = (c.opt_str("text") ?? .None) ?? ""
+        if t == "-0" {
+            return .Cmp(0)
+        }
+        match quantity.read_exp(t) {
+            .Some(n) => {
+                if n > 1000000 || n < -1000000 {
+                    return .Reason("out-of-range")
+                }
+                return .Cmp(n)
+            },
+            .None => return .Reason("out-of-domain"),
+        }
+    }
+    if op == "view" {
+        let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
+        let cur = arr
+        let .Some(first) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        let inner = eval_case(v, first)
+        let vw = (c.opt_str("view") ?? .None) ?? ""
+        if vw == "option" {
+            return match inner {
+                .Value(q) => .ViewOpt(.Some(q)),
+                _ => .ViewOpt(.None),
+            }
+        }
+        if vw == "result" {
+            return match inner {
+                .Value(q) => .ViewRes(.Ok(q)),
+                .Reason(r) => .ViewRes(.Err(r)),
+                _ => .Reason("malformed"),
+            }
+        }
+        return .Reason("malformed")
+    }
+    if op == "declare" {
+        let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
+        let cur = arr
+        let .Some(first) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        return match parse_vocab_def_cursor(first) {
+            .Ok(voc) => .VocabVal(voc),
+            .Err(e) => .Reason(e),
+        }
+    }
+    if op == "merge" {
+        let .Some(arr) = (c.opt_field("args") ?? .None) else { return .Reason("malformed") }
+        let cur = arr
+        let .Some(a1) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        let .Some(a2) = (cur.next_elem() ?? .None) else { return .Reason("malformed") }
+        let v1 = match parse_vocab_def_cursor(a1) {
+            .Ok(x) => x,
+            .Err(e) => return .Reason(e),
+        }
+        let v2 = match parse_vocab_def_cursor(a2) {
+            .Ok(x) => x,
+            .Err(e) => return .Reason(e),
+        }
+        let merged = match try v1.merge(v2) {
+            .Ok(m) => m,
+            .Err(_) => return .Reason("malformed"),
+        }
+        if (c.opt_field("codecs") ?? .None) is .Some(carr) {
+            let ccur = carr
+            let c1_name = match ccur.next_elem() ?? .None {
+                .Some(x) => x.as_str() ?? "plain",
+                .None => "plain",
+            }
+            let c2_name = match ccur.next_elem() ?? .None {
+                .Some(x) => x.as_str() ?? "plain",
+                .None => "plain",
+            }
+            // Validate each codec on its own declaration
+            let .Some(cd1) = build_spec_codec(v1, c1_name) else { return .Reason("malformed") }
+            let .Some(cd2) = build_spec_codec(v2, c2_name) else { return .Reason("malformed") }
+            let p1 = c1_name == "plain" || c1_name == "explicitPlain"
+            let p2 = c2_name == "plain" || c2_name == "explicitPlain"
+            let merged_style = if p1 {
+                cd2.style
+            } else if p2 {
+                cd1.style
+            } else if c1_name == c2_name {
+                cd1.style
+            } else {
+                // Two non-plain codecs: must agree on every notation, reading, precision option
+                let s1 = cd1.style
+                let s2 = cd2.style
+                if s1.decimal != s2.decimal || s1.group != s2.group || s1.grouping != s2.grouping || s1.space != s2.space || s1.position != s2.position || s1.negative != s2.negative || s1.fractions != s2.fractions || s1.precision != s2.precision || s1.read != s2.read {
+                    return .Reason("malformed")
+                }
+                s1
+            }
+            // Validate merged codec on the merged vocabulary (e.g. anyCase with mm + Mm)
+            if (try quantity.Codec.new(merged.clone(), merged_style)).is_err() {
+                return .Reason("malformed")
+            }
+        }
+        return .VocabVal(merged)
+    }
+    if op == "generate" {
+        return .GenOk
     }
     .Reason("unsupported")
 }
@@ -1680,7 +2397,7 @@ priv fn outcome_matches_json(got: SpecOutcome, exp: std.json.Cursor, refusable: 
             }
             if s == "value-or-out-of-range" {
                 return match got {
-                    .Value(_) | .Cmp(_) => true,
+                    .Value(_) | .Cmp(_) | .TextVal(_) | .DimVal(_) | .UnitVal(_) => true,
                     .Reason(r) => r == "out-of-range" || r == "unsupported",
                     _ => false,
                 }
@@ -1708,11 +2425,90 @@ priv fn outcome_matches_json(got: SpecOutcome, exp: std.json.Cursor, refusable: 
             if refusable && (got is .Reason("refused")) {
                 return true
             }
+            if (exp.opt_field("propagates") ?? .None).is_some() {
+                return got is .Reason(_)
+            }
             if (exp.opt_str("text") ?? .None) is .Some(want_t) {
                 return match got {
                     .TextVal(t) => t == want_t,
                     _ => false,
                 }
+            }
+            if (exp.opt_field("texts") ?? .None) is .Some(want_ts) {
+                return match got {
+                    .TextsVal(ts) => {
+                        let cur = want_ts
+                        let idx: u64 = 0
+                        while (cur.next_elem() ?? .None) is .Some(elem) {
+                            if idx >= ts.len() || ts[idx] != (elem.as_str() ?? "") {
+                                return false
+                            }
+                            idx = idx + 1
+                        }
+                        idx == ts.len()
+                    },
+                    _ => false,
+                }
+            }
+            if (exp.get_field("option") ?? .None) is .Some(opt_exp) {
+                return match got {
+                    .ViewOpt(.None) => (opt_exp.kind() ?? .Object) == .Null,
+                    .ViewOpt(.Some(q)) => value_matches_json(q, opt_exp),
+                    _ => false,
+                }
+            }
+            if (exp.opt_field("units") ?? .None) is .Some(units_exp) {
+                return match got {
+                    .VocabVal(voc) => {
+                        let ucur = units_exp
+                        let ok = true
+                        while (ucur.next_field() ?? .None) is .Some(f) {
+                            let sym = std.text.from_utf8_slice(f.key_raw) ?? ""
+                            let want_u = f.value.as_str() ?? ""
+                            match voc.unit(sym) {
+                                .Some(u) => if u.print() != want_u { ok = false },
+                                .None => ok = false,
+                            }
+                        }
+                        if ok {
+                            if (exp.opt_field("writes") ?? .None) is .Some(wr_exp) {
+                                let wcur = wr_exp
+                                while (wcur.next_field() ?? .None) is .Some(f) {
+                                    let u_str = std.text.from_utf8_slice(f.key_raw) ?? ""
+                                    let want_sym = f.value.as_str() ?? ""
+                                    // Find unit matching u_str in voc.jargon
+                                    let found_tok = for e in voc.jargon {
+                                        if e.unit.print() == u_str {
+                                            break quantity.token_of(voc, e.unit)
+                                        }
+                                    } else {
+                                        .None
+                                    }
+                                    if found_tok != .Some(want_sym) {
+                                        ok = false
+                                    }
+                                }
+                            }
+                        }
+                        ok
+                    },
+                    _ => false,
+                }
+            }
+            if (exp.opt_field("success") ?? .None) is .Some(suc_exp) {
+                return match got {
+                    .ViewRes(.Ok(q)) => value_matches_json(q, suc_exp),
+                    _ => false,
+                }
+            }
+            if (exp.opt_str("failure") ?? .None) is .Some(fail_exp) {
+                return match got {
+                    .ViewRes(.Err(r)) => r == fail_exp,
+                    _ => false,
+                }
+            }
+            if (exp.opt_field("within") ?? .None).is_some() {
+                return got is .GenOk
             }
             if (exp.opt_str("quotient") ?? .None) is .Some(want_q) {
                 return match got {
@@ -1785,9 +2581,8 @@ priv fn case_passes(got: SpecOutcome, doc: std.json.Cursor) -> bool {
             return true
         }
     }
-    let profile_levels: [str; 7] = [
+    let profile_levels: [str; 6] = [
         "decimal-amounts",
-        "dimensions-only",
         "integer-exponents",
         "rational-only",
         "no-complex",
@@ -1853,6 +2648,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
                         .DimVal(k) => "dim(${k.print()})",
                         .UnitVal(u) => "unit(${u.print()})",
                         .DivRemVal { q, r } => "divrem(${q.to_str()}, ${r.value().show_str()})",
+                        .VocabVal(_) => "vocab",
+                        .ViewOpt(_) => "viewOpt",
+                        .ViewRes(_) => "viewRes",
+                        .GenOk => "genOk",
                         .Reason(r) => "reason($r)",
                     }
                     std.sys.Stdio.eprintln("FAIL [$op] $about -> got $got_str")

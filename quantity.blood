@@ -88,28 +88,28 @@ impl std.Show for Quantity {
 
 /// Same-kind comparison; fails with KindMismatch if kinds differ.
 pub fn Quantity.compare_same(x: Quantity, y: Quantity) -> Ordering fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     x.value().cmp(y.value())
 }
 
 pub fn Quantity.min(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     if x.value() <= y.value() { x.clone() } else { y.clone() }
 }
 
 pub fn Quantity.max(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     if y.value() <= x.value() { x.clone() } else { y.clone() }
 }
 
 pub fn Quantity.clamp(x: Quantity, lo: Quantity, hi: Quantity) -> Quantity fails { Undefined } {
-    if x.unit.kind != lo.unit.kind || x.unit.kind != hi.unit.kind {
+    if !x.unit.same_kind(lo.unit) || !x.unit.same_kind(hi.unit) || !lo.unit.same_kind(hi.unit) {
         fail .KindMismatch
     }
     if x.value() < lo.value() {
@@ -120,7 +120,7 @@ pub fn Quantity.clamp(x: Quantity, lo: Quantity, hi: Quantity) -> Quantity fails
 }
 
 pub fn Quantity.between(x: Quantity, lo: Quantity, hi: Quantity) -> bool fails { Undefined } {
-    if x.unit.kind != lo.unit.kind || x.unit.kind != hi.unit.kind {
+    if !x.unit.same_kind(lo.unit) || !x.unit.same_kind(hi.unit) || !lo.unit.same_kind(hi.unit) {
         fail .KindMismatch
     }
     lo.value() <= x.value() && x.value() <= hi.value()
@@ -129,7 +129,7 @@ pub fn Quantity.between(x: Quantity, lo: Quantity, hi: Quantity) -> bool fails {
 /// Exact conversion to another unit of the same kind.
 /// Fails with KindMismatch if kinds differ, or NonTerminating if the converted amount is not decimal.
 pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
-    if q.unit.kind != u.kind {
+    if !q.unit.same_kind(u) {
         fail .KindMismatch
     }
     Quantity.of_value(u.clone(), q.value())?
@@ -137,7 +137,7 @@ pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
 
 /// Convert into another unit of the same kind, rounding the amount to `scale` decimals by `mode`.
 pub fn Quantity.convert_rounded(q: Quantity, u: Unit, scale: u64, mode: RoundingMode) -> Quantity fails { Undefined } {
-    if q.unit.kind != u.kind {
+    if !q.unit.same_kind(u) {
         fail .KindMismatch
     }
     let ratio = q.value().div(u.factor)?
@@ -151,18 +151,19 @@ pub fn Quantity.convert_rounded(q: Quantity, u: Unit, scale: u64, mode: Rounding
 /// - else second if first converts into it exactly,
 /// - else a unit whose factor is gcd_factor(x.factor, y.factor).
 pub fn common_unit(x: Unit, y: Unit) -> Unit fails { Undefined } {
-    if x.kind != y.kind {
+    if !x.same_kind(y) {
         fail .KindMismatch
     }
+    let tag = x.join_kind_tag(y)
     let y_over_x = y.factor.div(x.factor)?
     if is_decimal(y_over_x) {
-        return x.clone()
+        return Unit { kind: x.kind.clone(), factor: x.factor.clone(), kind_tag: tag }
     }
     let x_over_y = x.factor.div(y.factor)?
     if is_decimal(x_over_y) {
-        return y.clone()
+        return Unit { kind: y.kind.clone(), factor: y.factor.clone(), kind_tag: tag }
     }
-    Unit { kind: x.kind.clone(), factor: gcd_factor(x.factor, y.factor) }
+    Unit { kind: x.kind.clone(), factor: gcd_factor(x.factor, y.factor), kind_tag: tag }
 }
 
 /// Exact sum in the common unit.
@@ -296,7 +297,7 @@ pub fn Quantity.times_f64(x: Quantity, f: f64) -> Quantity fails { Undefined } {
 
 /// Dimensionless exact ratio of two quantities of the same kind.
 pub fn Quantity.ratio(x: Quantity, y: Quantity) -> Decimal fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     if y.value().is_zero() {
@@ -308,7 +309,7 @@ pub fn Quantity.ratio(x: Quantity, y: Quantity) -> Decimal fails { Undefined } {
 
 /// Dimensionless ratio rounded to `scale` decimals.
 pub fn Quantity.ratio_rounded(x: Quantity, y: Quantity, scale: u64, mode: RoundingMode) -> Decimal fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     if y.value().is_zero() {
@@ -322,7 +323,7 @@ pub fn Quantity.ratio_rounded(x: Quantity, y: Quantity, scale: u64, mode: Roundi
 
 /// Equal within an absolute tolerance: |x - y| <= |tolerance|.
 pub fn Quantity.equals_within(x: Quantity, y: Quantity, tolerance: Quantity) -> bool fails { Undefined } {
-    if x.unit.kind != y.unit.kind || x.unit.kind != tolerance.unit.kind {
+    if !x.unit.same_kind(y.unit) || !x.unit.same_kind(tolerance.unit) || !y.unit.same_kind(tolerance.unit) {
         fail .KindMismatch
     }
     x.value().sub(y.value()).abs() <= tolerance.value().abs()
@@ -344,7 +345,7 @@ pub fn Quantity.equals_within_relative_with(
     rate: Decimal,
     relation: RelativeRelation,
 ) -> bool fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     let ax = x.value().abs()
@@ -358,7 +359,7 @@ pub fn Quantity.equals_within_relative_with(
 
 /// Equal within a relative rate: 2 * |x - y| <= (|x| + |y|) * |rate|.
 pub fn Quantity.equals_within_relative(x: Quantity, y: Quantity, rate: Decimal) -> bool fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     let lhs = Rat.from_i64(2).mul(x.value().sub(y.value()).abs())
@@ -377,7 +378,7 @@ pub fn define_unit(q: Quantity) -> Unit fails { Undefined } {
 
 /// Whether `x` is an exact integer multiple of positive `quantum` (quantity-spec F075).
 pub fn Quantity.is_multiple_of(x: Quantity, quantum: Quantity) -> bool fails { Undefined } {
-    if x.unit.kind != quantum.unit.kind {
+    if !x.unit.same_kind(quantum.unit) {
         fail .KindMismatch
     }
     let qv = quantum.value()

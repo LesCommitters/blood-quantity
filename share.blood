@@ -11,7 +11,7 @@ pub fn common_all_unit(u: Unit, qs: [Quantity]) -> Unit fails { Undefined } {
 
 /// Round to a whole number of quanta by a mode, in the common unit.
 pub fn Quantity.round(x: Quantity, quantum: Quantity, mode: RoundingMode) -> Quantity fails { Undefined } {
-    if x.unit.kind != quantum.unit.kind {
+    if !x.unit.same_kind(quantum.unit) {
         fail .KindMismatch
     }
     let qv = quantum.value()
@@ -53,7 +53,7 @@ pub fn Quantity.divide_and_remainder_with(
     y: Quantity,
     convention: DivisionConvention,
 ) -> (BigInt, Quantity) fails { Undefined } {
-    if x.unit.kind != y.unit.kind {
+    if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
     let yv = y.value()
@@ -96,7 +96,7 @@ pub fn Quantity.decompose(x: Quantity, units: [Unit]) -> Vec<Quantity> fails { U
         fail .OutOfDomain
     }
     for u in units {
-        if u.kind != x.unit.kind {
+        if !u.same_kind(x.unit) {
             fail .KindMismatch
         }
     }
@@ -179,7 +179,7 @@ pub fn largest_remainder(size: BigInt, ws: [BigInt]) -> Vec<BigInt> fails { Unde
 
 /// Allocate a whole number of quanta by integer ratios (largest remainder), in the common unit.
 pub fn Quantity.allocate(x: Quantity, ratios: [u64], quantum: Quantity) -> Vec<Quantity> fails { Undefined } {
-    if x.unit.kind != quantum.unit.kind {
+    if !x.unit.same_kind(quantum.unit) {
         fail .KindMismatch
     }
     let qv = quantum.value()
@@ -219,7 +219,7 @@ pub fn Quantity.split(x: Quantity, parts: u64, quantum: Quantity) -> Vec<Quantit
 /// Bands preserve the sign of x and sum exactly to x.
 pub fn Quantity.partition(x: Quantity, breakpoints: [Quantity]) -> Vec<Quantity> fails { Undefined } {
     for bp in breakpoints {
-        if bp.unit.kind != x.unit.kind {
+        if !bp.unit.same_kind(x.unit) {
             fail .KindMismatch
         }
     }
@@ -254,7 +254,7 @@ pub fn Quantity.partition(x: Quantity, breakpoints: [Quantity]) -> Vec<Quantity>
 
 /// Prorate: x * (part / whole), rounded to a whole number of quanta by `mode`, in the common unit.
 pub fn Quantity.prorate(x: Quantity, part: Decimal, whole: Decimal, quantum: Quantity, mode: RoundingMode) -> Quantity fails { Undefined } {
-    if x.unit.kind != quantum.unit.kind {
+    if !x.unit.same_kind(quantum.unit) {
         fail .KindMismatch
     }
     let qv = quantum.value()

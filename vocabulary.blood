@@ -11,12 +11,20 @@ pub fn Factor.value(f: Factor) -> Option<Rat> {
     match f {
         .Ten(e) => .Some(Rat.pow10(e)),
         .Times(d) => {
-            let dec = Decimal.parse(d)?
-            if dec.val.is_pos() {
-                .Some(dec.val)
-            } else {
-                .None
+            if Decimal.parse(d) is .Some(dec) {
+                return if dec.val.is_pos() { .Some(dec.val) } else { .None }
             }
+            // Also support exact positive rational strings like "1/3" or "5/9"
+            let parts = d.split("/")
+            if parts.len() == 2 {
+                let n = BigInt.parse(parts[0])?
+                let den = BigInt.parse(parts[1])?
+                if !n.is_pos() || !den.is_pos() {
+                    return .None
+                }
+                return (try Rat.new(move n, move den)).ok()
+            }
+            .None
         },
     }
 }
@@ -25,6 +33,7 @@ pub fn Factor.value(f: Factor) -> Option<Rat> {
 pub struct UnitDef {
     pub symbol: str,
     pub factor: Factor,
+    pub kind_tag: Option<str> = .None,
 }
 
 /// One dimension declaration in a vocabulary.
@@ -61,11 +70,32 @@ priv fn key_kind(key: str) -> Option<Kind> {
     }
 }
 
+priv fn has_forbidden_symbol_char(s: str) -> bool {
+    for c in s.chars() {
+        let cp: u32 = c
+        if (cp >= '0' && cp <= '9') || cp == '+' || cp == '-' || cp == 0x2212 || cp == '.' || cp == ',' {
+            return true
+        }
+        // Zero-width / invisible / bidi direction marks
+        if (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF {
+            return true
+        }
+        // Vulgar fractions (U+00BC..U+00BE, U+2150..U+215E)
+        if (cp >= 0x00BC && cp <= 0x00BE) || (cp >= 0x2150 && cp <= 0x215E) {
+            return true
+        }
+    }
+    false
+}
+
 /// Build a vocabulary from declarations, failing with a descriptive Error if invalid.
 pub fn Vocabulary.new(defs: [DimDef]) -> Vocabulary fails { Error } {
     let bases: Vec<str> = []
     for d in defs {
         if valid_name(d.key) {
+            if has_forbidden_symbol_char(d.key) {
+                fail Error.new("invalid dimension ${d.key}")
+            }
             bases.push(d.key.clone())
         }
     }
@@ -76,10 +106,27 @@ pub fn Vocabulary.new(defs: [DimDef]) -> Vocabulary fails { Error } {
         }
         if valid_name(d.key) {
             table.push(JargonEntry { symbol: d.key.clone(), unit: Unit.base(k.clone()) })
+        } else {
+            // Derived dimension key must be in canonical normal form and over declared bases (except "1")
+            if d.key != "1" {
+                if k.print() != d.key {
+                    fail Error.new("derived dimension ${d.key} is not in normal form")
+                }
+                for ke in k.entries {
+                    if !bases.contains(ke.name) {
+                        fail Error.new("derived dimension ${d.key} references undeclared base ${ke.name}")
+                    }
+                }
+            }
         }
         for u in d.units {
-            if !valid_name(u.symbol) {
+            if !valid_name(u.symbol) || has_forbidden_symbol_char(u.symbol) {
                 fail Error.new("invalid symbol ${u.symbol}")
+            }
+            if u.kind_tag is .Some(kt) {
+                if kt.len() == 0 {
+                    fail Error.new("empty kind name for ${u.symbol}")
+                }
             }
             if is_all_digits(u.symbol) {
                 fail Error.new("symbol ${u.symbol} is a number")
@@ -92,7 +139,7 @@ pub fn Vocabulary.new(defs: [DimDef]) -> Vocabulary fails { Error } {
             }
             table.push(JargonEntry {
                 symbol: u.symbol.clone(),
-                unit: Unit { kind: k.clone(), factor: move r },
+                unit: Unit { kind: k.clone(), factor: move r, kind_tag: u.kind_tag.clone() },
             })
         }
     }
@@ -106,9 +153,24 @@ pub fn Vocabulary.empty() -> Vocabulary {
     Vocabulary { jargon: [], bases: [] }
 }
 
-/// The unit of a symbol.
+/// The unit of a symbol (treating micro sign U+00B5 `µ` and Greek mu U+03BC `μ` as equivalent on lookup).
 pub fn Vocabulary.unit(v: Vocabulary, sym: str) -> Option<Unit> {
-    jargon_lookup(v.jargon.view_of(), sym)
+    if jargon_lookup(v.jargon.view_of(), sym) is .Some(u) {
+        return .Some(u)
+    }
+    if sym.contains("μ") {
+        let swapped = sym.replace("μ", "µ")
+        if jargon_lookup(v.jargon.view_of(), swapped) is .Some(u) {
+            return .Some(u)
+        }
+    }
+    if sym.contains("µ") {
+        let swapped = sym.replace("µ", "μ")
+        if jargon_lookup(v.jargon.view_of(), swapped) is .Some(u) {
+            return .Some(u)
+        }
+    }
+    .None
 }
 
 /// The unit of a symbol, checked to have kind `k`.
@@ -145,7 +207,8 @@ pub fn Vocabulary.kinds(v: Vocabulary) -> Vec<Kind> {
     out
 }
 
-/// Merge two vocabularies; fails if any symbol names two different units.
+/// Merge two vocabularies; fails if any symbol names two different units, or if two different symbols
+/// in the two vocabularies name the same power-of-ten unit ambiguously.
 pub fn Vocabulary.merge(a: Vocabulary, b: Vocabulary) -> Vocabulary fails { Error } {
     let table: Vec<JargonEntry> = []
     for e in a.jargon {
@@ -154,13 +217,52 @@ pub fn Vocabulary.merge(a: Vocabulary, b: Vocabulary) -> Vocabulary fails { Erro
     for e in b.jargon {
         match jargon_lookup(table.view_of(), e.symbol) {
             .Some(existing) => {
-                if existing != e.unit {
+                if existing.kind != e.unit.kind || existing.factor != e.unit.factor || !existing.same_kind(e.unit) {
                     fail Error.new("symbol ${e.symbol} names two units")
+                }
+                let joined = existing.join_kind_tag(e.unit)
+                for i in 0..table.len() {
+                    if table[i].symbol == e.symbol {
+                        table[i].unit.kind_tag = joined.clone()
+                    }
                 }
             },
             .None => {
+                // Refuse if `a` already declares a different symbol for the same power-of-ten unit
+                if power_of_ten(e.unit.factor).is_some() {
+                    for ex in a.jargon {
+                        if ex.unit == e.unit && ex.symbol != e.symbol {
+                            // Allow base-name + non-base alias if both are in the SAME vocabulary,
+                            // but refuse when two vocabularies disagree on what symbol writes a unit.
+                            fail Error.new("unit ${e.unit.print()} has conflicting symbols ${ex.symbol} and ${e.symbol}")
+                        }
+                    }
+                }
                 table.push(e.clone())
             },
+        }
+    }
+    // Check symmetry: if a base dimension is declared in both `a` and `b`, they must agree on its base writing symbol
+    for bn in a.bases {
+        if b.bases.contains(bn) {
+            let bu = Unit.base(Kind.base(bn))
+            let a_alias: Option<str> = .None
+            for ex in a.jargon {
+                if ex.unit == bu && ex.symbol != bn {
+                    a_alias = .Some(ex.symbol.clone())
+                    break
+                }
+            }
+            let b_alias: Option<str> = .None
+            for ex in b.jargon {
+                if ex.unit == bu && ex.symbol != bn {
+                    b_alias = .Some(ex.symbol.clone())
+                    break
+                }
+            }
+            if a_alias != b_alias {
+                fail Error.new("conflicting base symbol for $bn")
+            }
         }
     }
     let bases: Vec<str> = []

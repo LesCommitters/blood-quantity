@@ -5,6 +5,7 @@ namespace quantity
 pub struct Unit {
     pub kind: Kind,
     pub factor: Rat,
+    pub kind_tag: Option<str> = .None,
 }
 
 pub fn Unit.new(move kind: Kind, move factor: Rat) -> Unit fails { Undefined } {
@@ -12,6 +13,27 @@ pub fn Unit.new(move kind: Kind, move factor: Rat) -> Unit fails { Undefined } {
         fail .OutOfDomain
     }
     Unit { kind, factor }
+}
+
+/// Whether two units have compatible VIM 1.2 kinds of quantity:
+/// same dimension, and either untagged or identical kind tags.
+pub fn Unit.same_kind(a: Unit, b: Unit) -> bool {
+    if a.kind != b.kind {
+        return false
+    }
+    match (a.kind_tag, b.kind_tag) {
+        (.Some(ka), .Some(kb)) => ka == kb,
+        _ => true,
+    }
+}
+
+/// Combine kind tags of two compatible units (preserving any tag).
+pub fn Unit.join_kind_tag(a: Unit, b: Unit) -> Option<str> {
+    match (a.kind_tag, b.kind_tag) {
+        (.Some(ka), _) => .Some(ka.clone()),
+        (.None, .Some(kb)) => .Some(kb.clone()),
+        _ => .None,
+    }
 }
 
 /// A kind's base unit (factor 1).
@@ -42,18 +64,23 @@ pub fn Unit.div(a: Unit, b: Unit) -> Unit {
 }
 
 pub fn Unit.pow(u: Unit, n: i64) -> Unit {
-    Unit { kind: u.kind.zpow(n), factor: u.factor.pow(n) ?? Rat.one() }
+    let tag: Option<str> = if n == 1 { u.kind_tag.clone() } else { .None }
+    Unit { kind: u.kind.zpow(n), factor: u.factor.pow(n) ?? Rat.one(), kind_tag: tag }
 }
 
 impl std.Eq for Unit {
     pub fn eq(a: Unit, b: Unit) -> bool {
-        a.kind == b.kind && a.factor == b.factor
+        a.kind == b.kind && a.factor == b.factor && a.kind_tag == b.kind_tag
     }
 }
 
 impl std.Hash for Unit {
     pub fn hash(u: Unit) -> u64 {
-        std.hash.wymix(u.kind.hash(), u.factor.hash())
+        let h = std.hash.wymix(u.kind.hash(), u.factor.hash())
+        match u.kind_tag {
+            .Some(t) => std.hash.wymix(h, t.hash()),
+            .None => h,
+        }
     }
 }
 
@@ -119,11 +146,27 @@ pub struct JargonEntry {
     pub unit: Unit,
 }
 
-/// Lookup a symbol in a jargon table.
+/// Lookup a symbol in a jargon table (treating µ U+00B5 and μ U+03BC as equivalent).
 pub fn jargon_lookup(jargon: [JargonEntry], sym: str) -> Option<Unit> {
     for e in jargon {
         if e.symbol == sym {
             return .Some(e.unit.clone())
+        }
+    }
+    if sym.contains("μ") {
+        let swapped = sym.replace("μ", "µ")
+        for e in jargon {
+            if e.symbol == swapped {
+                return .Some(e.unit.clone())
+            }
+        }
+    }
+    if sym.contains("µ") {
+        let swapped = sym.replace("µ", "μ")
+        for e in jargon {
+            if e.symbol == swapped {
+                return .Some(e.unit.clone())
+            }
         }
     }
     .None
@@ -191,17 +234,18 @@ pub fn split_super(f: str) -> (str, Option<i64>) {
 }
 
 /// Parse one factor: `t`, `t^n`, or `t` with superscripts.
+/// Rejects malformed superscripts like `m²⁻` or `s⁻`.
 pub fn read_factor(jargon: [JargonEntry], bases: [str], f: str) -> Option<Unit> {
     let parts = f.split("^")
     if parts.len() == 1 {
         let (tok, exp_opt) = split_super(f)
-        match exp_opt {
-            .None => read_token(jargon, bases, tok),
-            .Some(e) => {
-                let u = read_token(jargon, bases, tok)?
-                .Some(u.pow(e))
-            },
+        if tok != f {
+            // Superscripts were present: exponent MUST parse validly
+            let e = exp_opt?
+            let u = read_token(jargon, bases, tok)?
+            return .Some(u.pow(e))
         }
+        read_token(jargon, bases, tok)
     } else if parts.len() == 2 {
         let u = read_token(jargon, bases, parts[0])?
         let n = read_exp(parts[1])?
@@ -224,23 +268,30 @@ priv fn parse_product(jargon: [JargonEntry], bases: [str], s: str) -> Option<Uni
 
 /// Parse a unit expression: factors joined by `·` or `*`, then at most one `/` followed by one factor.
 pub fn Unit.parse(jargon: [JargonEntry], bases: [str], t: str) -> Option<Unit> {
-    if !jargon_valid(jargon) {
-        return .None
+    let norm_full = t.replace("*", "·")
+    if jargon_lookup(jargon, norm_full) is .Some(u) {
+        return .Some(u)
     }
     let parts = t.split("/")
     if parts.len() == 1 {
         parse_product(jargon, bases, parts[0])
     } else if parts.len() == 2 {
-        let den_norm = parts[1].replace("*", "·")
-        if den_norm.contains("·") {
-            return .None
-        }
         let num = if parts[0] == "1" {
             Unit.one()
         } else {
             parse_product(jargon, bases, parts[0])?
         }
-        let den = read_factor(jargon, bases, parts[1])?
+        let den_s = parts[1]
+        if den_s.len() >= 2 && den_s.byte(0) == '(' && den_s.byte(den_s.len() - 1) == ')' {
+            let inner = den_s[1..(den_s.len() - 1)]
+            let den = parse_product(jargon, bases, inner)?
+            return .Some(num.mul(den.inv()))
+        }
+        let den_norm = den_s.replace("*", "·")
+        if den_norm.contains("·") {
+            return .None
+        }
+        let den = read_factor(jargon, bases, den_s)?
         .Some(num.mul(den.inv()))
     } else {
         .None

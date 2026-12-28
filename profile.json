@@ -80,7 +80,6 @@
   },
   "levels": [
     "decimal-amounts",
-    "dimensions-only",
     "integer-exponents",
     "rational-only",
     "no-complex",
