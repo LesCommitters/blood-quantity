@@ -2752,8 +2752,8 @@ priv fn compiled_sym_slot(key: u64) -> u64 {
     (key ^ (key >> 7) ^ (key >> 14) ^ (key >> 21)) & 63
 }
 
-/// A compiled codec: symbols, unit tokens, sorted compact ladders, and a 64-slot packed-u64
-/// short-symbol cache for zero-hash ASCII decoding.
+/// A compiled codec: symbols, unit tokens, sorted compact ladders, a 64-slot packed-u64
+/// short-symbol decode cache, and a 64-slot packed-SI-kind base-unit encode cache.
 pub struct Compiled {
     pub codec: Codec,
     pub units: Map<str, Unit>,
@@ -2762,6 +2762,8 @@ pub struct Compiled {
     priv short_keys: Vec<u64>,
     priv short_units: Vec<Unit>,
     priv fast_decode_ok: bool,
+    priv base_kind_keys: Vec<u64>,
+    priv base_kind_toks: Vec<str>,
 }
 
 pub fn Codec.compile(c: Codec) -> Compiled {
@@ -2771,9 +2773,13 @@ pub fn Codec.compile(c: Codec) -> Compiled {
     let compact_ladders = Map.new<Kind, Vec<(Unit, str)>>()
     let short_keys = Vec.with_capacity<u64>(64)
     let short_units = Vec.with_capacity<Unit>(64)
+    let base_kind_keys = Vec.with_capacity<u64>(64)
+    let base_kind_toks = Vec.with_capacity<str>(64)
     for _ in 0..64 {
         short_keys.push(0)
         short_units.push(Unit.one())
+        base_kind_keys.push(0)
+        base_kind_toks.push("")
     }
     let st = c.style
     let fast_ok = st.position == .After && st.negative == .Minus &&
@@ -2802,6 +2808,14 @@ pub fn Codec.compile(c: Codec) -> Compiled {
         }
         if !tokens.contains(e.unit) {
             if token_of(v, e.unit) is .Some(t) {
+                if e.unit.kind.is_packed() && e.unit.kind.packed != 0 &&
+                    e.unit.factor.num.is_one() && e.unit.factor.den.is_one() && e.unit.kind_tag.is_none() {
+                    let bslot = compiled_sym_slot(e.unit.kind.packed)
+                    if base_kind_keys[bslot] == 0 {
+                        base_kind_keys[bslot] = e.unit.kind.packed
+                        base_kind_toks[bslot] = t.clone()
+                    }
+                }
                 tokens.insert(e.unit.clone(), t)
             }
         }
@@ -2837,7 +2851,7 @@ pub fn Codec.compile(c: Codec) -> Compiled {
         ladder.sort_by { (a: (Unit, str), b: (Unit, str)) -> Ordering => a.0.factor.cmp(b.0.factor) }
         let _ = compact_ladders.insert(k, ladder)
     }
-    Compiled { codec: c.clone(), units, tokens, compact_ladders, short_keys, short_units, fast_decode_ok: fast_ok }
+    Compiled { codec: c.clone(), units, tokens, compact_ladders, short_keys, short_units, fast_decode_ok: fast_ok, base_kind_keys, base_kind_toks }
 }
 
 /// Append encoded quantity directly into an existing Bytes buffer (zero heap allocations when reused).
@@ -2875,6 +2889,34 @@ priv fn format_quantity_single_buf(n: Notation, df: (BigInt, u64), tok: str) -> 
 pub fn Compiled.encode_into(c: Compiled, x: Quantity, mut out: std.bytes.Bytes) fails { Error } {
     let n = c.codec.style
     if n.unit is .AsIs && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
+        // Ultra-fast direct-mapped lookup for base packed SI units + small decimal amounts (zero HashMap, zero strip25!)
+        if x.unit.kind.is_packed() && x.unit.kind.packed != 0 &&
+            x.unit.factor.num.is_one() && x.unit.factor.den.is_one() && x.unit.kind_tag.is_none() {
+            let bslot = compiled_sym_slot(x.unit.kind.packed)
+            if c.base_kind_keys[bslot] == x.unit.kind.packed {
+                let tok = c.base_kind_toks[bslot]
+                let r = x.amount.val
+                if r.num.limbs.len() == 0 && r.den.limbs.len() == 0 && r.den.small <= 100 && (100 % r.den.small == 0) &&
+                    r.num.small > -90000000000000000 && r.num.small < 90000000000000000 {
+                    let num = r.num.small
+                    let den = r.den.small
+                    let (m, frac): (i64, u64) = if den == 1 {
+                        (num, 0)
+                    } else if 10 % den == 0 {
+                        (num * (10 / den), 1)
+                    } else {
+                        (num * (100 / den), 2)
+                    }
+                    let df = (BigInt.from_i64(m), frac)
+                    format_quantity_into_buf(n, df, tok, mut out)
+                    return
+                }
+                if decimal_form(r) is .Some(df) {
+                    format_quantity_into_buf(n, df, tok, mut out)
+                    return
+                }
+            }
+        }
         if (try c.tokens.get(x.unit)) is .Ok(tok) {
             if decimal_form(x.amount.val) is .Some(df) {
                 format_quantity_into_buf(n, df, tok, mut out)
