@@ -2752,6 +2752,12 @@ priv fn compiled_sym_slot(key: u64) -> u64 {
     (key ^ (key >> 7) ^ (key >> 14) ^ (key >> 21)) & 63
 }
 
+priv fn compiled_kind_slot(kind: u64) -> u64 {
+    let x = kind ^ (kind >> 28)
+    let y = x ^ (x >> 14)
+    (y ^ (y >> 7) ^ (kind >> 48) ^ (kind >> 32)) & 255
+}
+
 /// A compiled codec: symbols, unit tokens, sorted compact ladders, a 64-slot packed-u64
 /// short-symbol decode cache, and a 64-slot packed-SI-kind base-unit encode cache.
 pub struct Compiled {
@@ -2778,12 +2784,14 @@ pub fn Codec.compile(c: Codec) -> Compiled {
     let compact_ladders = Map.new<Kind, Vec<(Unit, str)>>()
     let short_keys = Vec.with_capacity<u64>(64)
     let short_units = Vec.with_capacity<Unit>(64)
-    let base_kind_keys = Vec.with_capacity<u64>(64)
-    let base_kind_toks = Vec.with_capacity<str>(64)
-    let base_kind_tails = Vec.with_capacity<str>(64)
+    let base_kind_keys = Vec.with_capacity<u64>(256)
+    let base_kind_toks = Vec.with_capacity<str>(256)
+    let base_kind_tails = Vec.with_capacity<str>(256)
     for _ in 0..64 {
         short_keys.push(0)
         short_units.push(Unit.one())
+    }
+    for _ in 0..256 {
         base_kind_keys.push(0)
         base_kind_toks.push("")
         base_kind_tails.push("")
@@ -2817,7 +2825,12 @@ pub fn Codec.compile(c: Codec) -> Compiled {
             if token_of(v, e.unit) is .Some(t) {
                 if e.unit is .Pow10 { kind, exp: 0 } {
                     if kind != 0 {
-                        let bslot = compiled_sym_slot(kind)
+                        let bslot0 = compiled_kind_slot(kind)
+                        let bslot = if base_kind_keys[bslot0] == 0 {
+                            bslot0
+                        } else {
+                            (bslot0 + 1) & 255
+                        }
                         if base_kind_keys[bslot] == 0 {
                             base_kind_keys[bslot] = kind
                             base_kind_toks[bslot] = t.clone()
@@ -3164,7 +3177,8 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
     if c.plain_asis {
         if x.unit is .Pow10 { kind, exp: uexp } {
             if kind != 0 && (uexp == 0 || is_base_mode) {
-                let bslot = compiled_sym_slot(kind)
+                let bslot0 = compiled_kind_slot(kind)
+                let bslot = if c.base_kind_keys[bslot0] == kind { bslot0 } else { (bslot0 + 1) & 255 }
                 if c.base_kind_keys[bslot] == kind {
                     if x.amount is .Small { m, exp } {
                         let eff_exp = if m == 0 { 0 } else { exp + uexp }
@@ -3191,7 +3205,8 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
     if ((n.unit is .AsIs) || is_base_mode) && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
         if x.unit is .Pow10 { kind, exp: uexp } {
             if kind != 0 && (uexp == 0 || is_base_mode) {
-                let bslot = compiled_sym_slot(kind)
+                let bslot0 = compiled_kind_slot(kind)
+                let bslot = if c.base_kind_keys[bslot0] == kind { bslot0 } else { (bslot0 + 1) & 255 }
                 if c.base_kind_keys[bslot] == kind {
                     let tok = c.base_kind_toks[bslot]
                     if x.amount is .Small { m, exp } {
