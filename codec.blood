@@ -2861,7 +2861,7 @@ pub fn Codec.compile(c: Codec) -> Compiled {
         let _ = compact_ladders.insert(k, ladder)
     }
     let st = c.style
-    let plain_asis = (st.unit is .AsIs) && st.precision.is_none() && st.precision_by.len() == 0
+    let plain_asis = ((st.unit is .AsIs) || (st.unit is .Base)) && st.precision.is_none() && st.precision_by.len() == 0
         && !st.fractions && st.group.is_none() && st.position != .Before && st.negative != .Parentheses && st.decimal == '.'
     let max_len = st.read.maximum_length
     let dec_byte: u8 = if st.decimal < 128 { st.decimal.to_u8() } else { '.' }
@@ -3159,52 +3159,77 @@ priv fn format_small_plain_stack(m: i64, exp: i64, tail: str) -> str {
 }
 
 pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
+    let n = c.codec.style
+    let is_base_mode = n.unit is .Base
     if c.plain_asis {
-        if x.unit is .Pow10 { kind, exp: 0 } {
-            if kind != 0 {
+        if x.unit is .Pow10 { kind, exp: uexp } {
+            if kind != 0 && (uexp == 0 || is_base_mode) {
                 let bslot = compiled_sym_slot(kind)
                 if c.base_kind_keys[bslot] == kind {
                     if x.amount is .Small { m, exp } {
-                        if exp <= 0 && exp >= -17 && c.base_kind_tails[bslot].len() <= 16 {
-                            return format_small_plain_stack(m, exp, c.base_kind_tails[bslot])
+                        let eff_exp = if m == 0 { 0 } else { exp + uexp }
+                        if c.base_kind_tails[bslot].len() <= 16 {
+                            if eff_exp <= 0 && eff_exp >= -17 {
+                                return format_small_plain_stack(m, eff_exp, c.base_kind_tails[bslot])
+                            }
+                            if eff_exp > 0 && eff_exp <= 18 {
+                                let p = dec_pow10_u64(eff_exp.to_u64()).to_i64()
+                                if m >= -(std.i64.MAX / p) && m <= (std.i64.MAX / p) {
+                                    return format_small_plain_stack(m * p, 0, c.base_kind_tails[bslot])
+                                }
+                            }
                         }
                     }
-                    return format_quantity_single_buf(c.codec.style, x.amount.form(), c.base_kind_toks[bslot])
+                    if uexp == 0 {
+                        return format_quantity_single_buf(n, x.amount.form(), c.base_kind_toks[bslot])
+                    }
                 }
             }
         }
     }
-    let n = c.codec.style
-    // Single-buffer O(1) fast path for Compiled .AsIs when precision is None
-    if n.unit is .AsIs && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
-        if x.unit is .Pow10 { kind, exp: 0 } {
-            if kind != 0 {
+    // Single-buffer O(1) fast path for Compiled .AsIs / .Base when precision is None
+    if ((n.unit is .AsIs) || is_base_mode) && n.precision.is_none() && n.precision_by.len() == 0 && !n.fractions {
+        if x.unit is .Pow10 { kind, exp: uexp } {
+            if kind != 0 && (uexp == 0 || is_base_mode) {
                 let bslot = compiled_sym_slot(kind)
                 if c.base_kind_keys[bslot] == kind {
                     let tok = c.base_kind_toks[bslot]
                     if x.amount is .Small { m, exp } {
-                        if exp <= 0 && exp >= -17 {
+                        let eff_exp = if m == 0 { 0 } else { exp + uexp }
+                        if eff_exp <= 0 && eff_exp >= -17 {
                             let out = std.bytes.Bytes.with_capacity(32)
-                            format_small_into_buf(n, m, exp, tok, mut out)
+                            format_small_into_buf(n, m, eff_exp, tok, mut out)
                             return out.to_str() ?? ""
                         }
+                        if eff_exp > 0 && eff_exp <= 18 {
+                            let p = dec_pow10_u64(eff_exp.to_u64()).to_i64()
+                            if m >= -(std.i64.MAX / p) && m <= (std.i64.MAX / p) {
+                                let out = std.bytes.Bytes.with_capacity(32)
+                                format_small_into_buf(n, m * p, 0, tok, mut out)
+                                return out.to_str() ?? ""
+                            }
+                        }
                     }
-                    return format_quantity_single_buf(n, x.amount.form(), tok)
+                    if uexp == 0 {
+                        return format_quantity_single_buf(n, x.amount.form(), tok)
+                    }
                 }
             }
         }
-        if (try c.tokens.get(x.unit)) is .Ok(tok) {
-            if x.amount is .Small { m, exp } {
-                if exp <= 0 && exp >= -17 && c.plain_asis && tok.len() + n.space.len() <= 16 {
-                    return format_small_plain_stack(m, exp, "${n.space}${tok}")
+        if !is_base_mode {
+            if (try c.tokens.get(x.unit)) is .Ok(tok) {
+                if x.amount is .Small { m, exp } {
+                    if exp <= 0 && exp >= -17 && c.plain_asis && tok.len() + n.space.len() <= 16 {
+                        return format_small_plain_stack(m, exp, "${n.space}${tok}")
+                    }
+                    if exp <= 0 && exp >= -17 {
+                        let out = std.bytes.Bytes.with_capacity(32)
+                        format_small_into_buf(n, m, exp, tok, mut out)
+                        return out.to_str() ?? ""
+                    }
                 }
-                if exp <= 0 && exp >= -17 {
-                    let out = std.bytes.Bytes.with_capacity(32)
-                    format_small_into_buf(n, m, exp, tok, mut out)
-                    return out.to_str() ?? ""
-                }
+                return format_quantity_single_buf(n, x.amount.form(), tok)
             }
-            return format_quantity_single_buf(n, x.amount.form(), tok)
         }
     }
     // Single-buffer fast path for Compiled .Compact on untagged quantities with borrowed pre-sorted ladder
