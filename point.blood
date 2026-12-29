@@ -56,7 +56,7 @@ pub fn Point.translate(p: Point, delta: Quantity) -> Point fails { Undefined } {
 
 /// Convert a point to another scale of the same kind, exactly.
 pub fn Point.convert(p: Point, s: Scale) -> Point fails { Undefined } {
-    if p.scale == s {
+    if p.scale.unit == s.unit && p.scale.origin.unit == s.origin.unit && p.scale.origin.amount == s.origin.amount && p.scale.symbol == s.symbol {
         return p.clone()
     }
     if s.origin.unit == s.unit {

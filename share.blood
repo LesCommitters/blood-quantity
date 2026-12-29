@@ -218,6 +218,19 @@ pub fn largest_remainder(size: BigInt, ws: [BigInt]) -> Vec<BigInt> fails { Unde
 priv fn largest_remainder_u64(size: u64, ratios: [u64], total: u64) -> Vec<u64> {
     let n = ratios.len()
     let floors = Vec.with_capacity<u64>(n)
+    // Fast equal-weight check: avoids allocating `rems` and skips remainder selection completely.
+    let w0 = ratios[0]
+    let all_eq = for i in 1..n {
+        if ratios[i] != w0 { break false }
+    } else { true }
+    if all_eq {
+        let base = size / n
+        let left = size - base * n
+        for i in 0..n {
+            floors.push(if i < left { base + 1 } else { base })
+        }
+        return floors
+    }
     let rems = Vec.with_capacity<u64>(n)
     let sum_floors: u64 = 0
     for i in 0..n {
@@ -230,6 +243,34 @@ priv fn largest_remainder_u64(size: u64, ratios: [u64], total: u64) -> Vec<u64> 
     }
     let left = size - sum_floors
     if left == 0 {
+        return floors
+    }
+    if left == 1 {
+        let best_idx: u64 = 0
+        let best_rem = rems[0]
+        for j in 1..n {
+            if rems[j] > best_rem {
+                best_rem = rems[j]
+                best_idx = j
+            }
+        }
+        floors[best_idx] += 1
+        return floors
+    }
+    if left + 1 == n {
+        let worst_idx: u64 = 0
+        let worst_rem = rems[0]
+        for j in 1..n {
+            if rems[j] <= worst_rem {
+                worst_rem = rems[j]
+                worst_idx = j
+            }
+        }
+        for j in 0..n {
+            if j != worst_idx {
+                floors[j] += 1
+            }
+        }
         return floors
     }
     if n <= 16 {
