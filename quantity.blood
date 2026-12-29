@@ -240,7 +240,7 @@ pub fn Quantity.convert(q: Quantity, u: Unit) -> Quantity fails { Undefined } {
 }
 
 /// Exact i64 rounding of `m / 10^k` (`1 <= k <= 18`) for all `RoundingMode`s, zero allocations.
-priv fn round_i64_div_pow10(m: i64, k: i64, mode: RoundingMode) -> i64 fails { Undefined } {
+pub fn round_i64_div_pow10(m: i64, k: i64, mode: RoundingMode) -> i64 fails { Undefined } {
     let p = dec_pow10_u64(k.to_u64()).to_i64()
     let q = m / p
     let r = m % p

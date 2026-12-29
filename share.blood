@@ -11,6 +11,43 @@ pub fn common_all_unit(u: Unit, qs: [Quantity]) -> Unit fails { Undefined } {
 
 /// Round to a whole number of quanta by a mode, in the common unit.
 pub fn Quantity.round(x: Quantity, quantum: Quantity, mode: RoundingMode) -> Quantity fails { Undefined } {
+    match (x.unit, quantum.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            match (x.amount, quantum.amount) {
+                (.Small { m: xm, exp: xe }, .Small { m: qm, exp: qe }) => {
+                    if qm <= 0 {
+                        fail .OutOfDomain
+                    }
+                    if qm == 1 {
+                        // Power-of-10 quantum: common unit is finer of e1, e2
+                        let ce = if e1 <= e2 { e1 } else { e2 }
+                        let shift = (qe + e2) - (xe + e1)
+                        if shift <= 0 {
+                            // Already a whole multiple of quantum
+                            let out_exp = xe + (e1 - ce)
+                            return Quantity {
+                                unit: Unit.Pow10 { kind: k1, exp: ce },
+                                amount: Decimal.make_i64(xm, out_exp),
+                            }
+                        }
+                        if shift <= 18 {
+                            let r = round_i64_div_pow10(xm, shift, mode)?
+                            let out_exp = qe + (e2 - ce)
+                            return Quantity {
+                                unit: Unit.Pow10 { kind: k1, exp: ce },
+                                amount: Decimal.make_i64(r, out_exp),
+                            }
+                        }
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
     if !x.unit.same_kind(quantum.unit) {
         fail .KindMismatch
     }
