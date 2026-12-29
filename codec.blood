@@ -3208,6 +3208,151 @@ priv fn format_small_plain_stack(m: i64, exp: i64, tail: str) -> str {
     std.bytes.to_str(buf[0..pos]) ?? ""
 }
 
+/// Stack-allocated zero-Bytes-alloc grouped/localized ASCII formatter for `Decimal.Small { m, exp }` with `exp in -17..=0`.
+priv fn format_small_grouped_stack(m: i64, exp: i64, dec_b: u8, grp_b: u8, tail: str) -> str {
+    let buf: [u8; 64] = [0; 64]
+    let pos: u64 = 0
+    let neg = m < 0
+    if neg {
+        buf[0] = '-'
+        pos = 1
+    }
+    let a: u64 = (if neg { -m } else { m }).to_u64()
+    let e: u64 = if exp < 0 { (-exp).to_u64() } else { 0 }
+    let q: u64 = 0
+    let rem: u64 = 0
+    if a == 0 {
+        e = 0
+        q = 0
+    } else if e == 2 && a < 4294967296u64 {
+        q = (a * 1374389535u64) >> 37
+        rem = a - q * 100
+        if rem == 0 {
+            e = 0
+        } else {
+            let d10 = (rem * 205u64) >> 11
+            if rem == d10 * 10 {
+                e = 1
+                rem = d10
+            }
+        }
+    } else {
+        while e >= 2 && a % 100 == 0 {
+            a = a / 100
+            e = e - 2
+        }
+        if e > 0 && a % 10 == 0 {
+            a = a / 10
+            e = e - 1
+        }
+        if e == 0 {
+            q = a
+        } else {
+            let p = codec_pow10_u64(e)
+            q = a / p
+            rem = a - q * p
+        }
+    }
+    if q < 10 {
+        buf[pos] = '0' + q.to_u8()
+        pos = pos + 1
+    } else if q < 100 {
+        let idx = q * 2
+        buf[pos] = CODEC_DIGITS2.byte(idx)
+        buf[pos + 1] = CODEC_DIGITS2.byte(idx + 1)
+        pos = pos + 2
+    } else if q < 1000 {
+        let hi = (q * 5243) >> 19
+        let lo = (q - hi * 100) * 2
+        buf[pos] = '0' + hi.to_u8()
+        buf[pos + 1] = CODEC_DIGITS2.byte(lo)
+        buf[pos + 2] = CODEC_DIGITS2.byte(lo + 1)
+        pos = pos + 3
+    } else if grp_b != 0 && q < 1000000 {
+        let hi = q / 1000
+        let lo = q - hi * 1000
+        if hi < 10 {
+            buf[pos] = '0' + hi.to_u8()
+            pos = pos + 1
+        } else if hi < 100 {
+            let hidx = hi * 2
+            buf[pos] = CODEC_DIGITS2.byte(hidx)
+            buf[pos + 1] = CODEC_DIGITS2.byte(hidx + 1)
+            pos = pos + 2
+        } else {
+            let hh = (hi * 5243) >> 19
+            let hl = (hi - hh * 100) * 2
+            buf[pos] = '0' + hh.to_u8()
+            buf[pos + 1] = CODEC_DIGITS2.byte(hl)
+            buf[pos + 2] = CODEC_DIGITS2.byte(hl + 1)
+            pos = pos + 3
+        }
+        buf[pos] = grp_b
+        let lhi = (lo * 5243) >> 19
+        let llo = (lo - lhi * 100) * 2
+        buf[pos + 1] = '0' + lhi.to_u8()
+        buf[pos + 2] = CODEC_DIGITS2.byte(llo)
+        buf[pos + 3] = CODEC_DIGITS2.byte(llo + 1)
+        pos = pos + 4
+    } else {
+        let (int_buf, int_start) = u64_to_stack_buf(q)
+        let ilen = 24 - int_start
+        if grp_b == 0 {
+            for i in int_start..24 {
+                buf[pos] = int_buf[i]
+                pos = pos + 1
+            }
+        } else {
+            let first_grp = ilen % 3
+            let next_sep = if first_grp == 0 { 3 } else { first_grp }
+            let idx: u64 = 0
+            while idx < ilen {
+                if idx == next_sep {
+                    buf[pos] = grp_b
+                    pos = pos + 1
+                    next_sep = next_sep + 3
+                }
+                buf[pos] = int_buf[int_start + idx]
+                pos = pos + 1
+                idx = idx + 1
+            }
+        }
+    }
+    if e > 0 {
+        buf[pos] = dec_b
+        pos = pos + 1
+        if e == 2 {
+            let ridx = rem * 2
+            buf[pos] = CODEC_DIGITS2.byte(ridx)
+            buf[pos + 1] = CODEC_DIGITS2.byte(ridx + 1)
+            pos = pos + 2
+        } else if e == 1 {
+            buf[pos] = '0' + rem.to_u8()
+            pos = pos + 1
+        } else {
+            let (frac_buf, frac_start) = u64_to_stack_buf(rem)
+            let flen = 24 - frac_start
+            if flen < e {
+                let pad = e - flen
+                for _ in 0..pad {
+                    buf[pos] = '0'
+                    pos = pos + 1
+                }
+            }
+            for i in frac_start..24 {
+                buf[pos] = frac_buf[i]
+                pos = pos + 1
+            }
+        }
+    }
+    let tlen = tail.len()
+    for i in 0..tlen {
+        buf[pos] = tail.byte(i)
+        pos = pos + 1
+    }
+    std.bytes.to_str(buf[0..pos]) ?? ""
+}
+
 pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
     let n = c.codec.style
     let is_base_mode = n.unit is .Base
@@ -3248,7 +3393,13 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
                     let tok = c.base_kind_toks[bslot]
                     if x.amount is .Small { m, exp } {
                         let eff_exp = if m == 0 { 0 } else { exp + uexp }
+                        let stack_ok = n.position != .Before && n.negative != .Parentheses && n.decimal < 128
+                            && (n.group.is_none() || (c.grp_byte != 0 && n.grouping == .Thousands))
+                            && c.base_kind_tails[bslot].len() <= 16
                         if eff_exp <= 0 && eff_exp >= -17 {
+                            if stack_ok {
+                                return format_small_grouped_stack(m, eff_exp, c.dec_byte, c.grp_byte, c.base_kind_tails[bslot])
+                            }
                             let out = std.bytes.Bytes.with_capacity(32)
                             format_small_into_buf(n, m, eff_exp, tok, mut out)
                             return out.to_str() ?? ""
@@ -3256,6 +3407,9 @@ pub fn Compiled.encode(c: Compiled, x: Quantity) -> str fails { Error } {
                         if eff_exp > 0 && eff_exp <= 18 {
                             let p = dec_pow10_u64(eff_exp.to_u64()).to_i64()
                             if m >= -(std.i64.MAX / p) && m <= (std.i64.MAX / p) {
+                                if stack_ok {
+                                    return format_small_grouped_stack(m * p, 0, c.dec_byte, c.grp_byte, c.base_kind_tails[bslot])
+                                }
                                 let out = std.bytes.Bytes.with_capacity(32)
                                 format_small_into_buf(n, m * p, 0, tok, mut out)
                                 return out.to_str() ?? ""
