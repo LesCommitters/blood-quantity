@@ -177,8 +177,132 @@ pub fn largest_remainder(size: BigInt, ws: [BigInt]) -> Vec<BigInt> fails { Unde
     out
 }
 
+/// Fast u64 largest-remainder allocation when `size * max_weight` fits in `u64`.
+priv fn largest_remainder_u64(size: u64, ratios: [u64], total: u64) -> Vec<u64> {
+    let n = ratios.len()
+    let floors = Vec.with_capacity<u64>(n)
+    let rems = Vec.with_capacity<u64>(n)
+    let sum_floors: u64 = 0
+    for i in 0..n {
+        let prod = size * ratios[i]
+        let fl = prod / total
+        let rm = prod % total
+        sum_floors += fl
+        floors.push(fl)
+        rems.push(rm)
+    }
+    let left = size - sum_floors
+    if left == 0 {
+        return floors
+    }
+    if n <= 16 {
+        // O(n * left) selection in-place with zero extra heap allocations; ties break by smaller index.
+        for _ in 0..left {
+            let best_idx: u64 = 0
+            let best_rem: u64 = 0
+            let found = false
+            for j in 0..n {
+                let rj = rems[j]
+                if rj != std.u64.MAX && (!found || rj > best_rem) {
+                    best_idx = j
+                    best_rem = rj
+                    found = true
+                }
+            }
+            if found {
+                rems[best_idx] = std.u64.MAX
+                floors[best_idx] += 1
+            }
+        }
+        return floors
+    }
+    let order = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        order.push(i)
+    }
+    order.sort_by { (a: u64, b: u64) -> Ordering =>
+        if rems[b] > rems[a] {
+            .Greater
+        } else if rems[b] < rems[a] {
+            .Less
+        } else if a < b {
+            .Less
+        } else if a > b {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    for i in 0..left {
+        if i < order.len() {
+            floors[order[i]] += 1
+        }
+    }
+    floors
+}
+
 /// Allocate a whole number of quanta by integer ratios (largest remainder), in the common unit.
 pub fn Quantity.allocate(x: Quantity, ratios: [u64], quantum: Quantity) -> Vec<Quantity> fails { Undefined } {
+    // Fast i64/u64 path for matching Pow10 units and inline Small decimals (zero Rat, zero BigInt).
+    match (x.unit, quantum.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            if e1 == e2 {
+                match (x.amount, quantum.amount) {
+                    (.Small { m: xm, exp: xe }, .Small { m: qm, exp: qe }) => {
+                        if qm <= 0 {
+                            fail .OutOfDomain
+                        }
+                        let shift = xe - qe
+                        if shift >= 0 && shift <= 18 {
+                            let p = dec_pow10_u64(shift.to_u64()).to_i64()
+                            if xm >= -(std.i64.MAX / p) && xm <= (std.i64.MAX / p) {
+                                let scaled = xm * p
+                                if qm != 1 && (scaled % qm) != 0 {
+                                    fail .OutOfDomain
+                                }
+                                let t: i64 = if qm == 1 { scaled } else { scaled / qm }
+                                let total: u64 = 0
+                                let total_ok = for r in ratios {
+                                    if r > std.u64.MAX - total {
+                                        break false
+                                    }
+                                    total += r
+                                } else { true }
+                                if total_ok {
+                                    if total == 0 {
+                                        fail .OutOfDomain
+                                    }
+                                    let neg = t < 0
+                                    let size: u64 = if neg { (-t).to_u64() } else { t.to_u64() }
+                                    if size == 0 || size <= std.u64.MAX / total {
+                                        let shares = largest_remainder_u64(size, ratios, total)
+                                        let n = shares.len()
+                                        let out = Vec.with_capacity<Quantity>(n)
+                                        for i in 0..n {
+                                            let s = shares[i]
+                                            let amt = if s == 0 {
+                                                Decimal.zero()
+                                            } else {
+                                                let sm = s.to_i64() * qm
+                                                Decimal.make_i64(if neg { -sm } else { sm }, qe)
+                                            }
+                                            out.push(Quantity { unit: Unit.Pow10 { kind: k1, exp: e1 }, amount: amt })
+                                        }
+                                        return out
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        _ => {},
+    }
     if !x.unit.same_kind(quantum.unit) {
         fail .KindMismatch
     }
