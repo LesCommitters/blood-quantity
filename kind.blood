@@ -287,6 +287,19 @@ pub fn packed_mul(a: u64, b: u64) -> Option<u64> {
     .Some(out)
 }
 
+/// Branchless SWAR 7-lane SI dimension inverse on a packed `u64` word (3 ALU ops).
+/// Since every lane is in `[1, 255]` (`exp in [-127, +127]`), `256 - lane` is always in `[1, 255]` with no carries.
+pub fn packed_inv(a: u64) -> u64 {
+    let mask56: u64 = 72057594037927935 // 0x00FF_FFFF_FFFF_FFFF
+    let ones: u64 = 282578800148737 // 0x0001_0101_0101_0101
+    PACKED_FLAG | ((mask56 ^ (a & mask56)) + ones)
+}
+
+/// SWAR 7-lane SI dimension divide directly on two packed `u64` words.
+pub fn packed_div(a: u64, b: u64) -> Option<u64> {
+    packed_mul(a, packed_inv(b))
+}
+
 /// Product of two kinds: exponents add, result stays canonical. Zero heap allocations for packed SI kinds.
 pub fn Kind.mul(a: Kind, b: Kind) -> Kind {
     if a.is_packed() && b.is_packed() {
@@ -302,14 +315,7 @@ pub fn Kind.mul(a: Kind, b: Kind) -> Kind {
 /// Inverse of a kind: every exponent negated. Zero heap allocations for packed SI kinds.
 pub fn Kind.inv(a: Kind) -> Kind {
     if a.is_packed() {
-        let out = packed_zero_word()
-        for slot in 0..7u64 {
-            let e = packed_get(a.packed, slot)
-            if e != 0 {
-                out = packed_set(out, slot, -e)
-            }
-        }
-        return make_packed(out)
+        return make_packed(packed_inv(a.packed))
     }
     let out = Vec.with_capacity<KindEntry>(a.entries.len())
     for e in a.entries {

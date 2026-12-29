@@ -40,6 +40,9 @@ pub fn Point.amount(p: Point) -> Decimal fails { Undefined } {
 
 /// Difference of two points of the same kind: a Quantity, whatever their scales.
 pub fn Point.difference(p: Point, q: Point) -> Quantity fails { Undefined } {
+    if p.scale.origin.unit == q.scale.origin.unit && p.scale.origin.amount == q.scale.origin.amount {
+        return p.offset.sub(q.offset)?
+    }
     let d1 = p.offset.sub(q.offset)?
     let d2 = p.scale.origin.sub(q.scale.origin)?
     d1.add(d2)?

@@ -151,6 +151,66 @@ pub fn Unit.one() -> Unit {
     Unit.Pow10 { kind: Kind.one().packed, exp: 0 }
 }
 
+priv fn unit_gcd_u64(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+priv fn unit_u64_pow10_exp(n: u64) -> Option<i64> {
+    let v = n
+    let e: i64 = 0
+    while v >= 10 {
+        if v % 10 != 0 {
+            return .None
+        }
+        v = v / 10
+        e = e + 1
+    }
+    if v == 1 { .Some(e) } else { .None }
+}
+
+priv fn unit_from_small_rat(kind: u64, num: u64, den: u64) -> Unit {
+    let g = unit_gcd_u64(num, den)
+    let rn = num / g
+    let rd = den / g
+    if rd == 1 {
+        if unit_u64_pow10_exp(rn) is .Some(e) {
+            return Unit.Pow10 { kind, exp: e }
+        }
+    } else if rn == 1 {
+        if unit_u64_pow10_exp(rd) is .Some(e) {
+            return Unit.Pow10 { kind, exp: -e }
+        }
+    }
+    Unit.SmallRat { kind, num: rn.to_i64(), den: rd.to_i64() }
+}
+
+priv fn unit_mul_pow10_smallrat(mk: u64, e1: i64, n2: i64, d2: i64) -> Option<Unit> {
+    let un2 = n2.to_u64()
+    let ud2 = d2.to_u64()
+    if e1 == 0 {
+        return .Some(Unit.SmallRat { kind: mk, num: n2, den: d2 })
+    }
+    if e1 > 0 && e1 <= 18 {
+        let p = dec_pow10_u64(e1.to_u64())
+        if un2 <= 9223372036854775807u64 / p {
+            return .Some(unit_from_small_rat(mk, un2 * p, ud2))
+        }
+    } else if e1 < 0 && e1 >= -18 {
+        let p = dec_pow10_u64((-e1).to_u64())
+        if ud2 <= 9223372036854775807u64 / p {
+            return .Some(unit_from_small_rat(mk, un2, ud2 * p))
+        }
+    }
+    .None
+}
+
 pub fn Unit.mul(a: Unit, b: Unit) -> Unit {
     match (a, b) {
         (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
@@ -160,26 +220,48 @@ pub fn Unit.mul(a: Unit, b: Unit) -> Unit {
             let fk = Kind { packed: k1, entries: [] }.mul(Kind { packed: k2, entries: [] })
             Unit.Full([UnitFull { kind: fk, factor: Rat.pow10(e1 + e2), kind_tag: .None }])
         },
+        (.Pow10 { kind: k1, exp: e1 }, .SmallRat { kind: k2, num: n2, den: d2 }) => {
+            if packed_mul(k1, k2) is .Some(mk) {
+                if unit_mul_pow10_smallrat(mk, e1, n2, d2) is .Some(u) {
+                    return u
+                }
+            }
+            Unit.from_parts(a.kind().mul(b.kind()), a.factor().mul(b.factor()), .None)
+        },
+        (.SmallRat { kind: k1, num: n1, den: d1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if packed_mul(k1, k2) is .Some(mk) {
+                if unit_mul_pow10_smallrat(mk, e2, n1, d1) is .Some(u) {
+                    return u
+                }
+            }
+            Unit.from_parts(a.kind().mul(b.kind()), a.factor().mul(b.factor()), .None)
+        },
+        (.SmallRat { kind: k1, num: n1, den: d1 }, .SmallRat { kind: k2, num: n2, den: d2 }) => {
+            if packed_mul(k1, k2) is .Some(mk) {
+                let un1 = n1.to_u64()
+                let ud1 = d1.to_u64()
+                let un2 = n2.to_u64()
+                let ud2 = d2.to_u64()
+                let g1 = unit_gcd_u64(un1, ud2)
+                let g2 = unit_gcd_u64(un2, ud1)
+                let rn1 = un1 / g1
+                let rd2 = ud2 / g1
+                let rn2 = un2 / g2
+                let rd1 = ud1 / g2
+                if rn1 <= 9223372036854775807u64 / rn2 && rd1 <= 9223372036854775807u64 / rd2 {
+                    return unit_from_small_rat(mk, rn1 * rn2, rd1 * rd2)
+                }
+            }
+            Unit.from_parts(a.kind().mul(b.kind()), a.factor().mul(b.factor()), .None)
+        },
         _ => Unit.from_parts(a.kind().mul(b.kind()), a.factor().mul(b.factor()), .None),
     }
 }
 
 pub fn Unit.inv(a: Unit) -> Unit {
     match a {
-        .Pow10 { kind, exp } => {
-            let ik = Kind { packed: kind, entries: [] }.inv()
-            if ik.is_packed() {
-                return Unit.Pow10 { kind: ik.packed, exp: -exp }
-            }
-            Unit.Full([UnitFull { kind: ik, factor: Rat.pow10(-exp), kind_tag: .None }])
-        },
-        .SmallRat { kind, num, den } => {
-            let ik = Kind { packed: kind, entries: [] }.inv()
-            if ik.is_packed() {
-                return Unit.SmallRat { kind: ik.packed, num: den, den: num }
-            }
-            Unit.Full([UnitFull { kind: ik, factor: Rat { num: BigInt { small: den, limbs: [] }, den: BigInt { small: num, limbs: [] } }, kind_tag: .None }])
-        },
+        .Pow10 { kind, exp } => Unit.Pow10 { kind: packed_inv(kind), exp: -exp },
+        .SmallRat { kind, num, den } => Unit.SmallRat { kind: packed_inv(kind), num: den, den: num },
         .Full(v) => Unit.from_parts(v[0].kind.inv(), v[0].factor.inv() ?? Rat.one(), .None),
     }
 }

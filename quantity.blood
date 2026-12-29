@@ -496,9 +496,99 @@ pub fn Quantity.normal_of(move kind: Kind, v: Rat) -> Quantity {
     }
 }
 
+priv fn qty_gcd_u64(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
 /// Exact quotient: kinds divide; preserves operand unit division when decimal,
 /// else base unit when decimal, else exact normal unit (never loses exactness under decimal-amounts).
 pub fn Quantity.divide(x: Quantity, y: Quantity) -> Quantity fails { Undefined } {
+    match (x.unit, y.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            match (x.amount, y.amount) {
+                (.Small { m: xm, exp: xe }, .Small { m: ym, exp: ye }) => {
+                    if ym == 0 {
+                        fail .DivisionByZero
+                    }
+                    if packed_div(k1, k2) is .Some(k_div) {
+                        if xm == 0 {
+                            return Quantity { unit: Unit.Pow10 { kind: k_div, exp: e1 - e2 }, amount: Decimal.zero() }
+                        }
+                        let yabs: u64 = if ym < 0 { (-ym).to_u64() } else { ym.to_u64() }
+                        let xabs: u64 = if xm < 0 { (-xm).to_u64() } else { xm.to_u64() }
+                        let rem: u64 = yabs
+                        let c2: u64 = 0
+                        let c5: u64 = 0
+                        while (rem & 1) == 0 {
+                            rem = rem >> 1
+                            c2 += 1
+                        }
+                        while (rem % 5) == 0 {
+                            rem = rem / 5
+                            c5 += 1
+                        }
+                        let qx: u64 = xabs
+                        if rem != 1 {
+                            let g = qty_gcd_u64(xabs, rem)
+                            if g > 1 {
+                                qx = xabs / g
+                                rem = rem / g
+                            }
+                        }
+                        let shift = if c2 >= c5 { c2 } else { c5 }
+                        let mul: u64 = 1
+                        let mul_ok = if c2 > c5 {
+                            let d = c2 - c5
+                            if d <= 20 {
+                                for _ in 0..d {
+                                    if mul > std.u64.MAX / 5 {
+                                        break false
+                                    }
+                                    mul *= 5
+                                } else { true }
+                            } else {
+                                false
+                            }
+                        } else if c5 > c2 {
+                            let d = c5 - c2
+                            if d <= 60 {
+                                mul = 1u64 << d
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        }
+                        if mul_ok && qx <= 999999999999999999u64 / mul {
+                            let mag = (qx * mul).to_i64()
+                            let neg = (xm < 0) != (ym < 0)
+                            let sm = if neg { -mag } else { mag }
+                            if rem == 1 {
+                                return Quantity {
+                                    unit: Unit.Pow10 { kind: k_div, exp: e1 - e2 },
+                                    amount: Decimal.make_i64(sm, xe - ye - shift.to_i64()),
+                                }
+                            }
+                            return Quantity {
+                                unit: Unit.SmallRat { kind: k_div, num: 1, den: rem.to_i64() },
+                                amount: Decimal.make_i64(sm, xe - ye + (e1 - e2) - shift.to_i64()),
+                            }
+                        }
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
     if y.amount.is_zero() {
         fail .DivisionByZero
     }
