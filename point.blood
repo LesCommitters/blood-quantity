@@ -56,28 +56,46 @@ pub fn Point.translate(p: Point, delta: Quantity) -> Point fails { Undefined } {
 
 /// Convert a point to another scale of the same kind, exactly.
 pub fn Point.convert(p: Point, s: Scale) -> Point fails { Undefined } {
-    if p.scale.unit == s.unit && p.scale.origin.unit == s.origin.unit && p.scale.origin.amount == s.origin.amount && p.scale.symbol == s.symbol {
-        return p.clone()
-    }
     // Direct affine fast path for Pow10(k, 0) -> SmallRat(k, 5, d) (e.g. °C / K -> °F)
     match (p.offset.unit, p.scale.origin.unit, s.unit, s.origin.unit) {
         (.Pow10 { kind: k1, exp: 0 }, .Pow10 { kind: k2, exp: 0 }, .SmallRat { kind: k3, num: 5, den: d }, .SmallRat { kind: k4, num: 5, den: d2 }) => {
             if k1 == k2 && k1 == k3 && k3 == k4 && d == d2 {
-                let abs_amt = p.offset.amount.add(p.scale.origin.amount)
-                if abs_amt is .Small { m, exp } {
-                    let f2d = 2 * d
-                    if f2d > 0 && m >= -(std.i64.MAX / f2d) && m <= (std.i64.MAX / f2d) {
-                        let abs_in_s = Decimal.make_i64(m * f2d, exp - 1)
-                        let off_amt = abs_in_s.sub(s.origin.amount)
-                        return Point {
-                            scale: s.clone(),
-                            offset: Quantity { unit: Unit.SmallRat { kind: k3, num: 5, den: d }, amount: off_amt },
+                if p.offset.amount is .Small { m: m1, exp: e1 } {
+                    if p.scale.origin.amount is .Small { m: m2, exp: e2 } {
+                        if s.origin.amount is .Small { m: m3, exp: e3 } {
+                            let d12 = e1 - e2
+                            if d12 >= -6 && d12 <= 6 && m1 >= -100000000 && m1 <= 100000000 && m2 >= -100000000 && m2 <= 100000000 && m3 >= -100000000 && m3 <= 100000000 && d > 0 && d <= 100000 {
+                                let (abs_m, abs_e) = if d12 >= 0 {
+                                    (m1 * dec_pow10_u64(d12.to_u64()).to_i64() + m2, e2)
+                                } else {
+                                    (m1 + m2 * dec_pow10_u64((-d12).to_u64()).to_i64(), e1)
+                                }
+                                if abs_m >= -1000000000 && abs_m <= 1000000000 {
+                                    let abs_sm = abs_m * (2 * d)
+                                    let abs_se = abs_e - 1
+                                    let ds = abs_se - e3
+                                    if ds >= -6 && ds <= 2 {
+                                        let (res_m, res_e) = if ds >= 0 {
+                                            (abs_sm * dec_pow10_u64(ds.to_u64()).to_i64() - m3, e3)
+                                        } else {
+                                            (abs_sm - m3 * dec_pow10_u64((-ds).to_u64()).to_i64(), abs_se)
+                                        }
+                                        return Point {
+                                            scale: Scale { unit: Unit.SmallRat { kind: k3, num: 5, den: d }, origin: s.origin.fast_clone(), symbol: s.symbol.clone() },
+                                            offset: Quantity { unit: Unit.SmallRat { kind: k3, num: 5, den: d }, amount: Decimal.make_i64(res_m, res_e) },
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         },
         _ => {},
+    }
+    if p.scale.unit == s.unit && p.scale.origin.unit == s.origin.unit && p.scale.origin.amount == s.origin.amount && p.scale.symbol == s.symbol {
+        return p.clone()
     }
     if s.origin.unit == s.unit {
         let abs = p.absolute()
