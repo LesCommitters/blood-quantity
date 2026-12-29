@@ -2767,6 +2767,8 @@ pub struct Compiled {
     pub compact_ladders: Map<Kind, Vec<(Unit, str)>>,
     priv short_keys: Vec<u64>,
     priv short_units: Vec<Unit>,
+    priv slash_keys: Vec<u64>,
+    priv slash_units: Vec<Unit>,
     priv fast_decode_ok: bool,
     priv base_kind_keys: Vec<u64>,
     priv base_kind_toks: Vec<str>,
@@ -2784,6 +2786,8 @@ pub fn Codec.compile(c: Codec) -> Compiled {
     let compact_ladders = Map.new<Kind, Vec<(Unit, str)>>()
     let short_keys = Vec.with_capacity<u64>(64)
     let short_units = Vec.with_capacity<Unit>(64)
+    let slash_keys = Vec.with_capacity<u64>(256)
+    let slash_units = Vec.with_capacity<Unit>(256)
     let base_kind_keys = Vec.with_capacity<u64>(256)
     let base_kind_toks = Vec.with_capacity<str>(256)
     let base_kind_tails = Vec.with_capacity<str>(256)
@@ -2792,6 +2796,8 @@ pub fn Codec.compile(c: Codec) -> Compiled {
         short_units.push(Unit.one())
     }
     for _ in 0..256 {
+        slash_keys.push(0)
+        slash_units.push(Unit.one())
         base_kind_keys.push(0)
         base_kind_toks.push("")
         base_kind_tails.push("")
@@ -2842,6 +2848,37 @@ pub fn Codec.compile(c: Codec) -> Compiled {
             }
         }
     }
+    // Pre-populate 256-slot packed-u64 slash table for common short `a/b` units (e.g. `km/h`, `m/s`)
+    if fast_ok && st.read.maximum_exponent >= 10 {
+        let short_syms: Vec<(str, Unit)> = []
+        for e in v.jargon {
+            if e.symbol.len() >= 1 && e.symbol.len() <= 2 && e.unit.kind_tag().is_none() {
+                let has_op = for bi in 0..e.symbol.len() {
+                    let b = e.symbol.byte(bi)
+                    if b == ' ' || b == '/' || b == '^' || b == '*' || b == '(' || b == ')' || b >= 128 {
+                        break true
+                    }
+                } else { false }
+                if !has_op && short_syms.len() < 32 {
+                    short_syms.push((e.symbol.clone(), e.unit.fast_clone()))
+                }
+            }
+        }
+        for ea in short_syms {
+            for eb in short_syms {
+                if ea.0 != eb.0 && ea.1.kind() != eb.1.kind() {
+                    let combo = "${ea.0}/${eb.0}"
+                    let pk = compiled_pack_sym(combo, 0, combo.len())
+                    let s0 = compiled_kind_slot(pk)
+                    let slot = if slash_keys[s0] == 0 { s0 } else { (s0 + 1) & 255 }
+                    if slash_keys[slot] == 0 {
+                        slash_keys[slot] = pk
+                        slash_units[slot] = ea.1.div(eb.1)
+                    }
+                }
+            }
+        }
+    }
     // Pre-build sorted power-of-ten compact ladders for untagged kinds
     for e in v.jargon {
         if e.unit.kind_tag().is_some() || power_of_ten(e.unit.factor()).is_none() {
@@ -2882,7 +2919,7 @@ pub fn Codec.compile(c: Codec) -> Compiled {
         .Some(g) => if st.grouping == .Thousands && g < 128 && g != st.decimal { g.to_u8() } else { 0 },
         .None => 0,
     }
-    Compiled { codec: c.clone(), units, tokens, compact_ladders, short_keys, short_units, fast_decode_ok: fast_ok, base_kind_keys, base_kind_toks, base_kind_tails, plain_asis, max_len, dec_byte, grp_byte }
+    Compiled { codec: c.clone(), units, tokens, compact_ladders, short_keys, short_units, slash_keys, slash_units, fast_decode_ok: fast_ok, base_kind_keys, base_kind_toks, base_kind_tails, plain_asis, max_len, dec_byte, grp_byte }
 }
 
 /// Append encoded quantity directly into an existing Bytes buffer (zero heap allocations when reused).
@@ -3413,6 +3450,11 @@ priv fn compiled_decode_fast(c: Compiled, text: str) -> Option<Quantity> {
         let slot = compiled_sym_slot(pk)
         if c.short_keys[slot] == pk {
             return .Some(Quantity { unit: c.short_units[slot].fast_clone(), amount: amt })
+        }
+        let ss0 = compiled_kind_slot(pk)
+        let ss = if c.slash_keys[ss0] == pk { ss0 } else { (ss0 + 1) & 255 }
+        if c.slash_keys[ss] == pk {
+            return .Some(Quantity { unit: c.slash_units[ss].fast_clone(), amount: amt })
         }
     }
     // Fast compound quotient `a/b` (e.g. `km/h`, `m/s`) when both sides hit short_keys
