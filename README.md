@@ -2,7 +2,7 @@
 
 Exact money, measurements, temperatures, and logarithmic levels in [Blood](https://blood-lang.org) (zero external dependencies; Blood `std` only).
 
-Part of the [LesCommitters](https://github.com/LesCommitters) exact-quantity family alongside [quantity](https://github.com/LesCommitters/quantity) (Lean 4), [effect-quantity](https://github.com/LesCommitters/effect-quantity) (TypeScript / Effect), and [quantity-spec](https://github.com/LesCommitters/quantity-spec).
+Part of the [LesCommitters](https://github.com/LesCommitters) exact-quantity family alongside [lean-quantity](https://github.com/LesCommitters/lean-quantity) (Lean 4), [effect-quantity](https://github.com/LesCommitters/effect-quantity) (TypeScript / Effect), and [quantity-spec](https://github.com/LesCommitters/quantity-spec).
 
 ## Features
 
