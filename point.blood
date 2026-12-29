@@ -59,6 +59,26 @@ pub fn Point.convert(p: Point, s: Scale) -> Point fails { Undefined } {
     if p.scale.unit == s.unit && p.scale.origin.unit == s.origin.unit && p.scale.origin.amount == s.origin.amount && p.scale.symbol == s.symbol {
         return p.clone()
     }
+    // Direct affine fast path for Pow10(k, 0) -> SmallRat(k, 5, d) (e.g. °C / K -> °F)
+    match (p.offset.unit, p.scale.origin.unit, s.unit, s.origin.unit) {
+        (.Pow10 { kind: k1, exp: 0 }, .Pow10 { kind: k2, exp: 0 }, .SmallRat { kind: k3, num: 5, den: d }, .SmallRat { kind: k4, num: 5, den: d2 }) => {
+            if k1 == k2 && k1 == k3 && k3 == k4 && d == d2 {
+                let abs_amt = p.offset.amount.add(p.scale.origin.amount)
+                if abs_amt is .Small { m, exp } {
+                    let f2d = 2 * d
+                    if f2d > 0 && m >= -(std.i64.MAX / f2d) && m <= (std.i64.MAX / f2d) {
+                        let abs_in_s = Decimal.make_i64(m * f2d, exp - 1)
+                        let off_amt = abs_in_s.sub(s.origin.amount)
+                        return Point {
+                            scale: s.clone(),
+                            offset: Quantity { unit: Unit.SmallRat { kind: k3, num: 5, den: d }, amount: off_amt },
+                        }
+                    }
+                }
+            }
+        },
+        _ => {},
+    }
     if s.origin.unit == s.unit {
         let abs = p.absolute()
         let abs_in_s = abs.convert(s.unit)?
