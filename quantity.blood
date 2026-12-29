@@ -573,6 +573,73 @@ pub fn Quantity.times_f64(x: Quantity, f: f64) -> Quantity fails { Undefined } {
 
 /// Dimensionless exact ratio of two quantities of the same kind.
 pub fn Quantity.ratio(x: Quantity, y: Quantity) -> Decimal fails { Undefined } {
+    match (x.unit, y.unit) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if k1 != k2 {
+                fail .KindMismatch
+            }
+            match (x.amount, y.amount) {
+                (.Small { m: xm, exp: xe }, .Small { m: ym, exp: ye }) => {
+                    if ym == 0 {
+                        fail .DivisionByZero
+                    }
+                    if xm == 0 {
+                        return Decimal.zero()
+                    }
+                    let yabs: u64 = if ym < 0 { (-ym).to_u64() } else { ym.to_u64() }
+                    let xabs: u64 = if xm < 0 { (-xm).to_u64() } else { xm.to_u64() }
+                    let rem: u64 = yabs
+                    let c2: u64 = 0
+                    let c5: u64 = 0
+                    while (rem & 1) == 0 {
+                        rem = rem >> 1
+                        c2 += 1
+                    }
+                    while (rem % 5) == 0 {
+                        rem = rem / 5
+                        c5 += 1
+                    }
+                    if rem != 1 && (xabs % rem) != 0 {
+                        fail .NonTerminating
+                    }
+                    let qx = if rem == 1 { xabs } else { xabs / rem }
+                    let shift = if c2 >= c5 { c2 } else { c5 }
+                    let mul: u64 = 1
+                    let mul_ok = if c2 > c5 {
+                        let d = c2 - c5
+                        if d <= 20 {
+                            for _ in 0..d {
+                                if mul > std.u64.MAX / 5 {
+                                    break false
+                                }
+                                mul *= 5
+                            } else { true }
+                        } else {
+                            false
+                        }
+                    } else if c5 > c2 {
+                        let d = c5 - c2
+                        if d <= 60 {
+                            mul = 1u64 << d
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                    if mul_ok && qx <= 999999999999999999u64 / mul {
+                        let mag = (qx * mul).to_i64()
+                        let neg = (xm < 0) != (ym < 0)
+                        let sm = if neg { -mag } else { mag }
+                        return Decimal.make_i64(sm, xe - ye + (e1 - e2) - shift.to_i64())
+                    }
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
     if !x.unit.same_kind(y.unit) {
         fail .KindMismatch
     }
