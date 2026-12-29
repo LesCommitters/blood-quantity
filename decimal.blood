@@ -327,6 +327,47 @@ priv fn add_big(am: BigInt, ae: i64, bm: BigInt, be: i64) -> Decimal {
     Decimal.from_parts(am.add(bm.mul(BigInt.pow10(diff))), ae)
 }
 
+/// Unboxed worker for `am * 10^ae + bm * 10^be` when `am != 0`, `bm != 0`, and `ae != be`.
+/// Shared by `Decimal.add`, `Decimal.sub`, `Decimal.add_shifted`, and `Decimal.sub_shifted` (zero re-dispatch).
+priv fn add_small_unaligned(am: i64, ae: i64, bm: i64, be: i64) -> Decimal {
+    if ae > be {
+        let diff = (ae - be).to_u64()
+        if diff <= 17 {
+            let amag: u64 = (if am < 0 { -am } else { am }).to_u64()
+            if amag < dec_pow10_u64(18 - diff) {
+                let p = dec_pow10_u64(diff)
+                let scaled = (amag * p).to_i64()
+                let sa = if am < 0 { -scaled } else { scaled }
+                let s = sa + bm
+                if s == 0 {
+                    return Decimal.Small { m: 0, exp: 0 }
+                }
+                if s > -1000000000000000000 && s < 1000000000000000000 {
+                    return Decimal.Small { m: s, exp: be }
+                }
+            }
+        }
+        return Decimal.from_parts(BigInt.from_i64(am).mul(BigInt.pow10(diff)).add(BigInt.from_i64(bm)), be)
+    }
+    let diff = (be - ae).to_u64()
+    if diff <= 17 {
+        let bmag: u64 = (if bm < 0 { -bm } else { bm }).to_u64()
+        if bmag < dec_pow10_u64(18 - diff) {
+            let p = dec_pow10_u64(diff)
+            let scaled = (bmag * p).to_i64()
+            let sb = if bm < 0 { -scaled } else { scaled }
+            let s = am + sb
+            if s == 0 {
+                return Decimal.Small { m: 0, exp: 0 }
+            }
+            if s > -1000000000000000000 && s < 1000000000000000000 {
+                return Decimal.Small { m: s, exp: ae }
+            }
+        }
+    }
+    Decimal.from_parts(BigInt.from_i64(am).add(BigInt.from_i64(bm).mul(BigInt.pow10(diff))), ae)
+}
+
 /// Exact decimal addition (zero-GCD, single-instruction i64 fast path when exponents match).
 pub fn Decimal.add(a: Decimal, b: Decimal) -> Decimal {
     match (a, b) {
@@ -347,42 +388,7 @@ pub fn Decimal.add(a: Decimal, b: Decimal) -> Decimal {
             if bm == 0 {
                 return Decimal.Small { m: am, exp: ae }
             }
-            if ae > be {
-                let diff = (ae - be).to_u64()
-                if diff <= 17 {
-                    let amag: u64 = (if am < 0 { -am } else { am }).to_u64()
-                    if amag < dec_pow10_u64(18 - diff) {
-                        let p = dec_pow10_u64(diff)
-                        let scaled = (amag * p).to_i64()
-                        let sa = if am < 0 { -scaled } else { scaled }
-                        let s = sa + bm
-                        if s == 0 {
-                            return Decimal.Small { m: 0, exp: 0 }
-                        }
-                        if s > -1000000000000000000 && s < 1000000000000000000 {
-                            return Decimal.Small { m: s, exp: be }
-                        }
-                    }
-                }
-                return Decimal.from_parts(BigInt.from_i64(am).mul(BigInt.pow10(diff)).add(BigInt.from_i64(bm)), be)
-            }
-            let diff = (be - ae).to_u64()
-            if diff <= 17 {
-                let bmag: u64 = (if bm < 0 { -bm } else { bm }).to_u64()
-                if bmag < dec_pow10_u64(18 - diff) {
-                    let p = dec_pow10_u64(diff)
-                    let scaled = (bmag * p).to_i64()
-                    let sb = if bm < 0 { -scaled } else { scaled }
-                    let s = am + sb
-                    if s == 0 {
-                        return Decimal.Small { m: 0, exp: 0 }
-                    }
-                    if s > -1000000000000000000 && s < 1000000000000000000 {
-                        return Decimal.Small { m: s, exp: ae }
-                    }
-                }
-            }
-            Decimal.from_parts(BigInt.from_i64(am).add(BigInt.from_i64(bm).mul(BigInt.pow10(diff))), ae)
+            add_small_unaligned(am, ae, bm, be)
         },
         _ => {
             if a.is_zero() {
@@ -420,40 +426,7 @@ pub fn Decimal.add_shifted(a: Decimal, b: Decimal, b_shift: i64) -> Decimal {
             if am == 0 {
                 return Decimal.Small { m: bm, exp: be }
             }
-            if ae > be {
-                let diff = (ae - be).to_u64()
-                if diff <= 17 {
-                    let amag: u64 = (if am < 0 { -am } else { am }).to_u64()
-                    if amag < dec_pow10_u64(18 - diff) {
-                        let scaled = (amag * dec_pow10_u64(diff)).to_i64()
-                        let sa = if am < 0 { -scaled } else { scaled }
-                        let s = sa + bm
-                        if s == 0 {
-                            return Decimal.Small { m: 0, exp: 0 }
-                        }
-                        if s > -1000000000000000000 && s < 1000000000000000000 {
-                            return Decimal.Small { m: s, exp: be }
-                        }
-                    }
-                }
-                return Decimal.from_parts(BigInt.from_i64(am).mul(BigInt.pow10(diff)).add(BigInt.from_i64(bm)), be)
-            }
-            let diff = (be - ae).to_u64()
-            if diff <= 17 {
-                let bmag: u64 = (if bm < 0 { -bm } else { bm }).to_u64()
-                if bmag < dec_pow10_u64(18 - diff) {
-                    let scaled = (bmag * dec_pow10_u64(diff)).to_i64()
-                    let sb = if bm < 0 { -scaled } else { scaled }
-                    let s = am + sb
-                    if s == 0 {
-                        return Decimal.Small { m: 0, exp: 0 }
-                    }
-                    if s > -1000000000000000000 && s < 1000000000000000000 {
-                        return Decimal.Small { m: s, exp: ae }
-                    }
-                }
-            }
-            Decimal.from_parts(BigInt.from_i64(am).add(BigInt.from_i64(bm).mul(BigInt.pow10(diff))), ae)
+            add_small_unaligned(am, ae, bm, be)
         },
         _ => a.add(b.scale_pow10(b_shift)),
     }
@@ -480,7 +453,10 @@ pub fn Decimal.sub_shifted(a: Decimal, b: Decimal, b_shift: i64) -> Decimal {
                 }
                 return Decimal.from_parts(BigInt.from_i64(am).sub(BigInt.from_i64(bm)), ae)
             }
-            a.add_shifted(Decimal.Small { m: -bm, exp: be0 }, b_shift)
+            if am == 0 {
+                return Decimal.Small { m: -bm, exp: be }
+            }
+            add_small_unaligned(am, ae, -bm, be)
         },
         _ => a.sub(b.scale_pow10(b_shift)),
     }
@@ -506,7 +482,7 @@ pub fn Decimal.sub(a: Decimal, b: Decimal) -> Decimal {
             if am == 0 {
                 return Decimal.Small { m: -bm, exp: be }
             }
-            a.add(Decimal.Small { m: -bm, exp: be })
+            add_small_unaligned(am, ae, -bm, be)
         },
         _ => a.add(b.neg()),
     }

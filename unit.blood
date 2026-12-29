@@ -267,7 +267,24 @@ pub fn Unit.inv(a: Unit) -> Unit {
 }
 
 pub fn Unit.div(a: Unit, b: Unit) -> Unit {
-    a.mul(b.inv())
+    match (a, b) {
+        (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => {
+            if packed_div(k1, k2) is .Some(mk) {
+                return Unit.Pow10 { kind: mk, exp: e1 - e2 }
+            }
+            let fk = Kind { packed: k1, entries: [] }.mul(Kind { packed: packed_inv(k2), entries: [] })
+            Unit.Full([UnitFull { kind: fk, factor: Rat.pow10(e1 - e2), kind_tag: .None }])
+        },
+        (.Pow10 { kind: k1, exp: e1 }, .SmallRat { kind: k2, num: n2, den: d2 }) => {
+            if packed_div(k1, k2) is .Some(mk) {
+                if unit_mul_pow10_smallrat(mk, e1, d2, n2) is .Some(u) {
+                    return u
+                }
+            }
+            Unit.from_parts(a.kind().mul(b.kind().inv()), a.factor().mul(b.factor().inv() ?? Rat.one()), .None)
+        },
+        _ => a.mul(b.inv()),
+    }
 }
 
 pub fn Unit.pow(u: Unit, n: i64) -> Unit {
