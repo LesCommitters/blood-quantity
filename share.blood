@@ -395,10 +395,50 @@ pub fn Quantity.prorate(x: Quantity, part: Decimal, whole: Decimal, quantum: Qua
 }
 
 /// Sum of a list of quantities in a given unit (returns 0 in `u` for an empty list).
-/// Same-unit fast path avoids copying Unit on every element.
+/// Single-pass i64 fast path for homogeneous Pow10 + Small arrays (zero intermediate Decimal/Unit copies).
 pub fn sum_in(u: Unit, xs: [Quantity]) -> Quantity fails { Undefined } {
     if xs.len() == 0 {
         return Quantity.zero(u.clone())
+    }
+    if u is .Pow10 { kind: uk, exp: ue } {
+        if xs[0].unit is .Pow10 { kind: k0, exp: e0 } {
+            if k0 == uk && e0 == ue {
+                if xs[0].amount is .Small { m: m0, exp: exp0 } {
+                    let acc: i64 = m0
+                    let fast_ok = true
+                    let idx: u64 = 1
+                    let n = xs.len()
+                    while idx < n {
+                        let x = xs[idx]
+                        if x.unit is .Pow10 { kind: kx, exp: ex } {
+                            if kx == uk && ex == ue {
+                                if x.amount is .Small { m: mx, exp: expx } {
+                                    if expx == exp0 {
+                                        let s = acc + mx
+                                        if s > -4000000000000000000 && s < 4000000000000000000 {
+                                            acc = s
+                                            idx += 1
+                                            continue
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        fast_ok = false
+                        break
+                    }
+                    if fast_ok {
+                        return Quantity { unit: Unit.Pow10 { kind: uk, exp: ue }, amount: Decimal.make_i64(acc, exp0) }
+                    }
+                    let cur = Quantity { unit: Unit.Pow10 { kind: uk, exp: ue }, amount: Decimal.make_i64(acc, exp0) }
+                    while idx < n {
+                        cur = cur.add(xs[idx])?
+                        idx += 1
+                    }
+                    return cur
+                }
+            }
+        }
     }
     let all_same = for x in xs {
         if x.unit != u { break false }
