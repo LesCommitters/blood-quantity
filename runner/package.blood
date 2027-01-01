@@ -1,0 +1,8 @@
+Package {
+    name: "quantity_spec_runner"
+    version: "0.1.1"
+    entry: "quantity_spec_runner.main"
+    deps: [
+        Dep { name: "quantity", source: .Path { path: ".." }, caps: [.Scheduler] }
+    ]
+}

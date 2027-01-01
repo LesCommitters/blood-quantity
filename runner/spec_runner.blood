@@ -1,4 +1,4 @@
-namespace quantity.spec
+namespace quantity_spec_runner
 
 /// Result of evaluating a quantity-spec case.
 /// Result of evaluating a quantity-spec case.

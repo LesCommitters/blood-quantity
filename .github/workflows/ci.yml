@@ -37,7 +37,7 @@ jobs:
         run: blood lint
 
       - name: Build native spec runner
-        run: blood build --release quantity.spec.main -o spec-runner
+        run: blood build --release quantity_spec_runner.main -o spec-runner
 
       - name: Run quantity-spec conformance suite
         run: |

@@ -41,10 +41,10 @@ Part of the [LesCommitters](https://github.com/LesCommitters) exact-quantity fam
 Conforms 100% to [LesCommitters/quantity-spec](https://github.com/LesCommitters/quantity-spec) ([profile.json](profile.json)), including full VIM 1.2 kinds of quantity (no `dimensions-only` relaxation):
 - `v0.11.2` `quantity-lean.jsonl` (all 67 operations): **109,947 / 109,947 passed (100%)**
 
-Run the native Blood conformance runner ([spec_runner.blood](spec_runner.blood)):
+Run the native Blood conformance runner ([runner/spec_runner.blood](runner/spec_runner.blood)):
 
 ```bash
-blood build quantity.spec.main -o spec-runner --release
+blood build quantity_spec_runner.main -o spec-runner --release
 ./spec-runner /path/to/quantity-lean.jsonl
 ```
 
