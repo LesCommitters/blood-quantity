@@ -742,7 +742,7 @@ pub fn decimal_of_f64(f: f64) -> Decimal fails { Undefined } {
 }
 
 impl std.Eq for Decimal {
-    pub fn eq(a: Decimal, b: Decimal) -> bool {
+    fn eq(a: Decimal, b: Decimal) -> bool {
         match (a, b) {
             (.Small { m: am, exp: ae }, .Small { m: bm, exp: be }) => {
                 if ae == be {
@@ -823,7 +823,7 @@ pub fn Decimal.cmp_shifted(a: Decimal, b: Decimal, b_shift: i64) -> Ordering {
 }
 
 impl std.Ord for Decimal {
-    pub fn cmp(a: Decimal, b: Decimal) -> Ordering {
+    fn cmp(a: Decimal, b: Decimal) -> Ordering {
         match (a, b) {
             (.Small { m: am, exp: ae }, .Small { m: bm, exp: be }) => {
                 if ae == be {
@@ -899,14 +899,14 @@ impl std.Ord for Decimal {
             },
         }
     }
-    pub fn unordered(v: Decimal) -> bool {
+    fn unordered(v: Decimal) -> bool {
         let _ = v
         false
     }
 }
 
 impl std.Hash for Decimal {
-    pub fn hash(d: Decimal) -> u64 {
+    fn hash(d: Decimal) -> u64 {
         match d.canonical() {
             .Small { m, exp } => std.hash.wymix(m.hash(), exp.hash()),
             .Big(v) => std.hash.wymix(v[0].mantissa.hash(), v[0].exp.hash()),
@@ -915,7 +915,7 @@ impl std.Hash for Decimal {
 }
 
 impl std.Show for Decimal {
-    pub fn show(d: Decimal, mut s: str) {
+    fn show(d: Decimal, mut s: str) {
         s.push(d.to_str())
     }
 }

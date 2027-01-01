@@ -51,7 +51,7 @@ pub struct Vocabulary {
 }
 
 impl std.Eq for Vocabulary {
-    pub fn eq(a: Vocabulary, b: Vocabulary) -> bool {
+    fn eq(a: Vocabulary, b: Vocabulary) -> bool {
         a.jargon == b.jargon && a.bases == b.bases
     }
 }

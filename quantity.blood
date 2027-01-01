@@ -74,20 +74,20 @@ pub fn Quantity.equiv(x: Quantity, y: Quantity) -> bool {
 }
 
 impl std.Eq for Quantity {
-    pub fn eq(a: Quantity, b: Quantity) -> bool {
+    fn eq(a: Quantity, b: Quantity) -> bool {
         a.equiv(b)
     }
 }
 
 /// Total order: first by kind, then by value.
 impl std.Ord for Quantity {
-    pub fn cmp(a: Quantity, b: Quantity) -> Ordering {
+    fn cmp(a: Quantity, b: Quantity) -> Ordering {
         match a.unit.kind().cmp(b.unit.kind()) {
             .Equal => a.value().cmp(b.value()),
             other => other,
         }
     }
-    pub fn unordered(v: Quantity) -> bool {
+    fn unordered(v: Quantity) -> bool {
         let _ = v
         false
     }
@@ -95,7 +95,7 @@ impl std.Ord for Quantity {
 
 /// Hash agreeing with value equality (by kind and base value).
 impl std.Hash for Quantity {
-    pub fn hash(q: Quantity) -> u64 {
+    fn hash(q: Quantity) -> u64 {
         std.hash.wymix(q.unit.kind().hash(), q.value().hash())
     }
 }
@@ -110,7 +110,7 @@ pub fn Quantity.format(q: Quantity) -> str {
 }
 
 impl std.Show for Quantity {
-    pub fn show(q: Quantity, mut s: str) {
+    fn show(q: Quantity, mut s: str) {
         s.push(q.format())
     }
 }

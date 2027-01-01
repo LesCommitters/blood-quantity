@@ -121,23 +121,23 @@ pub fn Point.equiv(p: Point, q: Point) -> bool {
 }
 
 impl std.Eq for Point {
-    pub fn eq(a: Point, b: Point) -> bool {
+    fn eq(a: Point, b: Point) -> bool {
         a.equiv(b)
     }
 }
 
 impl std.Ord for Point {
-    pub fn cmp(a: Point, b: Point) -> Ordering {
+    fn cmp(a: Point, b: Point) -> Ordering {
         a.absolute().cmp(b.absolute())
     }
-    pub fn unordered(v: Point) -> bool {
+    fn unordered(v: Point) -> bool {
         let _ = v
         false
     }
 }
 
 impl std.Hash for Point {
-    pub fn hash(p: Point) -> u64 {
+    fn hash(p: Point) -> u64 {
         p.absolute().hash()
     }
 }
@@ -154,7 +154,7 @@ pub fn Point.format(p: Point) -> str {
 }
 
 impl std.Show for Point {
-    pub fn show(p: Point, mut s: str) {
+    fn show(p: Point, mut s: str) {
         s.push(p.format())
     }
 }

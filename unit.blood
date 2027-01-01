@@ -302,7 +302,7 @@ pub fn Unit.pow(u: Unit, n: i64) -> Unit {
 }
 
 impl std.Eq for Unit {
-    pub fn eq(a: Unit, b: Unit) -> bool {
+    fn eq(a: Unit, b: Unit) -> bool {
         match (a, b) {
             (.Pow10 { kind: k1, exp: e1 }, .Pow10 { kind: k2, exp: e2 }) => k1 == k2 && e1 == e2,
             (.SmallRat { kind: k1, num: n1, den: d1 }, .SmallRat { kind: k2, num: n2, den: d2 }) => k1 == k2 && n1 == n2 && d1 == d2,
@@ -313,7 +313,7 @@ impl std.Eq for Unit {
 }
 
 impl std.Hash for Unit {
-    pub fn hash(u: Unit) -> u64 {
+    fn hash(u: Unit) -> u64 {
         match u {
             .Pow10 { kind, exp } => std.hash.wymix(kind.hash(), std.hash.wymix(1, exp.hash())),
             .SmallRat { kind, num, den } => std.hash.wymix(kind.hash(), std.hash.wymix(num.hash(), den.hash())),
@@ -406,7 +406,7 @@ pub fn Unit.print(u: Unit) -> str {
 }
 
 impl std.Show for Unit {
-    pub fn show(u: Unit, mut s: str) {
+    fn show(u: Unit, mut s: str) {
         s.push(u.print())
     }
 }

@@ -541,7 +541,7 @@ priv fn div_rem_mag(a: [u32], b: [u32]) -> (Vec<u32>, Vec<u32>) {
 }
 
 impl std.Eq for BigInt {
-    pub fn eq(a: BigInt, b: BigInt) -> bool {
+    fn eq(a: BigInt, b: BigInt) -> bool {
         if a.small != b.small || a.limbs.len() != b.limbs.len() {
             return false
         }
@@ -555,7 +555,7 @@ impl std.Eq for BigInt {
 }
 
 impl std.Ord for BigInt {
-    pub fn cmp(a: BigInt, b: BigInt) -> Ordering {
+    fn cmp(a: BigInt, b: BigInt) -> Ordering {
         if a.limbs.len() == 0 && b.limbs.len() == 0 {
             return a.small.cmp(b.small)
         }
@@ -582,14 +582,14 @@ impl std.Ord for BigInt {
             c
         }
     }
-    pub fn unordered(v: BigInt) -> bool {
+    fn unordered(v: BigInt) -> bool {
         let _ = v
         false
     }
 }
 
 impl std.Hash for BigInt {
-    pub fn hash(x: BigInt) -> u64 {
+    fn hash(x: BigInt) -> u64 {
         if x.limbs.len() == 0 {
             return std.hash.mix64(x.small.to_u64())
         }
@@ -1024,7 +1024,7 @@ pub fn BigInt.to_str(x: BigInt) -> str {
 }
 
 impl std.Show for BigInt {
-    pub fn show(x: BigInt, mut s: str) {
+    fn show(x: BigInt, mut s: str) {
         s.push(x.to_str())
     }
 }

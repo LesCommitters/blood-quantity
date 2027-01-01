@@ -589,7 +589,7 @@ pub fn Kind.parse_e(t: str) -> Kind fails { Error } {
 }
 
 impl std.Eq for Kind {
-    pub fn eq(a: Kind, b: Kind) -> bool {
+    fn eq(a: Kind, b: Kind) -> bool {
         if a.packed != b.packed {
             return false
         }
@@ -609,7 +609,7 @@ impl std.Eq for Kind {
 }
 
 impl std.Ord for Kind {
-    pub fn cmp(a: Kind, b: Kind) -> Ordering {
+    fn cmp(a: Kind, b: Kind) -> Ordering {
         if a.is_packed() && b.is_packed() {
             if a.packed == b.packed {
                 return .Equal
@@ -633,14 +633,14 @@ impl std.Ord for Kind {
         }
         ae.len().cmp(be.len())
     }
-    pub fn unordered(v: Kind) -> bool {
+    fn unordered(v: Kind) -> bool {
         let _ = v
         false
     }
 }
 
 impl std.Hash for Kind {
-    pub fn hash(k: Kind) -> u64 {
+    fn hash(k: Kind) -> u64 {
         if k.is_packed() {
             std.hash.mix64(k.packed)
         } else {
@@ -650,7 +650,7 @@ impl std.Hash for Kind {
 }
 
 impl std.Show for Kind {
-    pub fn show(k: Kind, mut s: str) {
+    fn show(k: Kind, mut s: str) {
         s.push(k.print())
     }
 }

@@ -288,13 +288,13 @@ pub fn Rat.ceil(r: Rat) -> BigInt {
 }
 
 impl std.Eq for Rat {
-    pub fn eq(a: Rat, b: Rat) -> bool {
+    fn eq(a: Rat, b: Rat) -> bool {
         a.num == b.num && a.den == b.den
     }
 }
 
 impl std.Ord for Rat {
-    pub fn cmp(a: Rat, b: Rat) -> Ordering {
+    fn cmp(a: Rat, b: Rat) -> Ordering {
         if a.den == b.den {
             return a.num.cmp(b.num)
         }
@@ -313,20 +313,20 @@ impl std.Ord for Rat {
         let rhs = b.num.mul(a.den)
         lhs.cmp(rhs)
     }
-    pub fn unordered(v: Rat) -> bool {
+    fn unordered(v: Rat) -> bool {
         let _ = v
         false
     }
 }
 
 impl std.Hash for Rat {
-    pub fn hash(r: Rat) -> u64 {
+    fn hash(r: Rat) -> u64 {
         std.hash.wymix(r.num.hash(), r.den.hash())
     }
 }
 
 impl std.Show for Rat {
-    pub fn show(r: Rat, mut s: str) {
+    fn show(r: Rat, mut s: str) {
         if r.den.is_one() {
             s.push(r.num.to_str())
         } else {

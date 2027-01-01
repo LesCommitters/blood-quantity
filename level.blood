@@ -100,7 +100,7 @@ pub enum Level {
 }
 
 impl std.Show for Level {
-    pub fn show(l: Level, mut s: str) {
+    fn show(l: Level, mut s: str) {
         match l {
             .Nothing => s.push("-inf"),
             .Finite(d) => s.push(d.to_str()),
